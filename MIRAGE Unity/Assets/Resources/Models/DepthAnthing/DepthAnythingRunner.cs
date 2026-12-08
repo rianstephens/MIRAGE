@@ -37,6 +37,7 @@ public class DepthAnythingRunner : DepthEstimationRunner
     private float[] objectDepths;
     private float[] invalidDepths;
     private TextureTransform toTensor;
+    private Worker preprocessWorker, postprocessWorker;
     private Tensor<float> inputTensor;
     // Borrowed from worker.PeekOutput; the worker owns and disposes these tensors.
     private Tensor<float> outputTensor;
@@ -60,9 +61,14 @@ public class DepthAnythingRunner : DepthEstimationRunner
         inputTensor = new Tensor<float>(new TensorShape(1, 3, InputHeight, InputWidth));
         pad_w = Mathf.CeilToInt(InputWidth / 14f) * 14 - InputWidth;
         pad_h = Mathf.CeilToInt(InputHeight / 14f) * 14 - InputHeight;
-        var model = ModelLoader.Load(ModelAsset);
-        var graph = new FunctionalGraph();
-        var input = graph.AddInput(DataType.Float, new DynamicTensorShape(1, 3, InputHeight, InputWidth));
+        // The main worker (ModelRunner) runs the imported model as it is. Compiling it into one FunctionalGraph with the pre- and
+        // post-processing throws a NullReferenceException in Inference Engine 2.6.1: FunctionalGraph.BuildGraphModule leaves
+        // Node.partialTensor null and EinsumToMatMulPass reads it for the Einsum layers of DA3, so depth never prepared.
+        // Pre- and post-processing are two small graphs without Einsum. Mirage.Validation.DepthGpuValidation checks both.
+        runtimeModel = ModelLoader.Load(ModelAsset);
+
+        var pre = new FunctionalGraph();
+        var input = pre.AddInput(DataType.Float, new DynamicTensorShape(1, 3, InputHeight, InputWidth));
         if (NormalizeInput)
         {
             // DA3 input_processor.py: ImageNet RGB mean/std, not included in the ONNX wrapper.
@@ -71,14 +77,17 @@ public class DepthAnythingRunner : DepthEstimationRunner
             input = (input - mean) / std;
         }
         input = Functional.Pad(input, new[] { 0, pad_w, 0, pad_h }, paddingValue);
-        var output = Functional.Forward(model, input)[0];
+        preprocessWorker = new Worker(pre.Compile(input), BackendType.GPUCompute);
+
+        var post = new FunctionalGraph();
+        var output = post.AddInput(DataType.Float, DynamicTensorShape.DynamicOfRank(4));
         var unpaddedDepth = output[.., .., 0..InputHeight, 0..InputWidth];
         // Reduction indexes depth and segmentation with exactly the same pixel grid.
         var alignedDepth = Functional.Interpolate(unpaddedDepth, new[] { OutputHeight, OutputWidth }, mode: "linear");
         hasVisualizationOutput = OutputImage != null;
-        runtimeModel = hasVisualizationOutput
-            ? graph.Compile(alignedDepth, alignedDepth / 4f)
-            : graph.Compile(alignedDepth);
+        postprocessWorker = new Worker(hasVisualizationOutput
+            ? post.Compile(alignedDepth, alignedDepth / 4f)
+            : post.Compile(alignedDepth), BackendType.GPUCompute);
 
         if (hasVisualizationOutput)
         {
@@ -106,14 +115,17 @@ public class DepthAnythingRunner : DepthEstimationRunner
             InputImage.texture = inputs[0];
         DisposeOutput();
         TextureConverter.ToTensor(inputs[0], inputTensor, toTensor);
-        schedule = worker.ScheduleIterable(inputTensor);
+        preprocessWorker.Schedule(inputTensor);
+        // The preprocessed tensor is owned by preprocessWorker and stays valid until its next Schedule (next RunModel)
+        schedule = worker.ScheduleIterable(preprocessWorker.PeekOutput(0));
         yield return RunInference();
     }
 
     protected override void PeekOutput()
     {
-        outputTensor = worker.PeekOutput(0) as Tensor<float>;
-        textureTensor = hasVisualizationOutput ? worker.PeekOutput(1) as Tensor<float> : null;
+        postprocessWorker.Schedule(worker.PeekOutput(0));
+        outputTensor = postprocessWorker.PeekOutput(0) as Tensor<float>;
+        textureTensor = hasVisualizationOutput ? postprocessWorker.PeekOutput(1) as Tensor<float> : null;
     }
 
     // Subsequent consumers are GPU commands on the same queue. No dense readback.
@@ -229,6 +241,8 @@ public class DepthAnythingRunner : DepthEstimationRunner
             depthReadback.WaitForCompletion();
         DisposeOutput();
         worker?.Dispose();
+        preprocessWorker?.Dispose();
+        postprocessWorker?.Dispose();
         inputTensor?.Dispose();
         partialDepthBuffer?.Release();
         objectDepthBuffer?.Release();
