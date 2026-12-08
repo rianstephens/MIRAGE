@@ -12,6 +12,8 @@ using UnityEngine.UI;
 ///    <see cref="MirageResolution.RequestStereo"/>). Like the resolution, the choice reloads the scene and keeps the DR settings.
 ///  - Splat: Off / On / Move here for the Gaussian splat person (<see cref="SplatPerson"/>), a virtual person on the floor in front of
 ///    the viewer that goes through the same pipeline as physical people; switched immediately, with its status on the left.
+///  - DR: Random applies a random allocation of the person DR space without outlines (<see cref="RandomDr"/>, each parameter applied with probability
+///    <see cref="RandomDrProbability"/>, levels uniform), Reset removes all effect cards; the seed and the number of applied parameters on the left.
 ///  - A live thumbnail of the raw headset camera image and the camera status, to see whether the camera delivers images
 ///    (e.g. after switching to passthrough over Link).
 /// The box is as wide as the settings panel and has two columns. On the PC screen it shrinks (down to <see cref="MinScale"/>)
@@ -19,7 +21,7 @@ using UnityEngine.UI;
 /// </summary>
 public class ResolutionPanel : MonoBehaviour
 {
-    private const float Height = 85f, Thumbnail = 44f, Gap = 4f;
+    private const float Height = 102f, Thumbnail = 44f, Gap = 4f;
     /// <summary>Share of the width for the left column (resolution, patch margin and fade); the right one has view and settings</summary>
     private const float Split = 0.45f;
     /// <summary>Smallest scale of the box on the PC screen before it moves up over the settings panel</summary>
@@ -28,7 +30,10 @@ public class ResolutionPanel : MonoBehaviour
     private static readonly Color ActiveColor = new Color(1f, 0.6f, 0.1f, 1f);
     private static readonly Color IdleColor = new Color(0.2f, 0.2f, 0.24f, 1f);
 
-    private TMP_Text status, cameraStatus, marginLabel, featherLabel, splatLabel;
+    /// <summary>Probability that the Random button applies each DR parameter</summary>
+    [Range(0f, 1f)] public float RandomDrProbability = RandomDr.DefaultProbability;
+
+    private TMP_Text status, cameraStatus, marginLabel, featherLabel, splatLabel, drLabel;
     private RawImage cameraImage;
     private readonly Image[] resolutionButtons = new Image[4];
     private readonly Image[] viewButtons = new Image[3];
@@ -99,6 +104,16 @@ public class ResolutionPanel : MonoBehaviour
         splatOffButton = AddButton(splatRow, "Off", () => ChooseSplat(false));
         splatOnButton = AddButton(splatRow, "On", () => ChooseSplat(true));
         AddButton(splatRow, "Move here", MoveSplat);
+        var drStatusRow = Row("DR status", root, -85f, 0f, Split, left, inner);
+        drLabel = AddLabel(drStatusRow, "DR: as set in the settings panel");
+        drLabel.enableAutoSizing = true;
+        drLabel.fontSizeMin = 4f;
+        drLabel.fontSizeMax = 8f;
+        drLabel.textWrappingMode = TextWrappingModes.NoWrap;
+        var drRow = Row("DR", root, -85f, Split, 1f, inner, right);
+        AddLabel(drRow, "DR:");
+        AddButton(drRow, "Random", RandomizeDr);
+        AddButton(drRow, "Reset", ResetDr);
 
         // Raw headset camera image (before MIRAGE), with its status underneath
         var thumbnail = Rect("Camera", root, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(Thumbnail, Thumbnail * 0.75f));
@@ -250,6 +265,25 @@ public class ResolutionPanel : MonoBehaviour
         if (splat == null) { ShowNotice("The splat person needs the Quest camera input (VR scene)"); return; }
         if (!splat.Visible) splat.SetVisible(true);
         else splat.Place();
+    }
+
+    /// <summary>Applies a random allocation of the person DR space with a new seed (logged, and kept as the preset name)</summary>
+    private void RandomizeDr()
+    {
+        var ui = PipelineUIHandler.Instance;
+        if (ui == null) { ShowNotice("No settings panel in this scene"); return; }
+        int seed = new System.Random().Next();
+        if (ui.ApplyRandomDr(seed, RandomDrProbability, out RandomDr.Allocation drawn))
+            drLabel.text = $"DR: random seed {seed}, {drawn.Applied} of {drawn.Parameters} parameters";
+        else ShowNotice("Random DR not applied: " + ui.LastPresetError);
+    }
+
+    private void ResetDr()
+    {
+        var ui = PipelineUIHandler.Instance;
+        if (ui == null) { ShowNotice("No settings panel in this scene"); return; }
+        if (ui.ResetDr()) drLabel.text = "DR: none";
+        else ShowNotice("DR not reset: " + ui.LastPresetError);
     }
 
     private void ShowNotice(string text)

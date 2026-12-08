@@ -330,14 +330,12 @@ public class PipelineUIHandler : MonoBehaviour
             {
                 // Bones are not object classes: stored in their own section
                 preset.bones = panel.BoneDr.ToPreset();
-                if (preset.bones.items.Any(bone => bone.opacity > 0)) preset.inpaintingEnabled = true;
                 continue;
             }
             if (panel.FaceDr != null)
             {
                 // Face regions are not object classes either: stored in their own section
                 preset.face = panel.FaceDr.ToPreset();
-                if (preset.face.items.Any(region => region.opacity > 0)) preset.inpaintingEnabled = true;
                 continue;
             }
             var category = new MiragePresetClass { classIds = (int[])panel.ClassSetting.ClassID.Clone(), effects = new List<MiragePresetEffect>() };
@@ -352,6 +350,16 @@ public class PipelineUIHandler : MonoBehaviour
                 });
             preset.classes.Add(category);
         }
+        SetModelFlags(preset);
+        return preset;
+    }
+
+    /// <summary>Inpainting runs for removal and opacity (also on bones and face regions), depth for distance ranges and Info</summary>
+    private static void SetModelFlags(MiragePreset preset)
+    {
+        preset.inpaintingEnabled = (preset.bones?.items != null && preset.bones.items.Any(bone => bone.opacity > 0)) ||
+                                   (preset.face?.items != null && preset.face.items.Any(region => region.opacity > 0));
+        preset.depthEnabled = false;
         foreach (var effect in preset.classes.SelectMany(category => category.effects))
         {
             if (effect.effect == nameof(EffectType.Inpainting) || effect.effect == nameof(EffectType.Opacity))
@@ -359,7 +367,42 @@ public class PipelineUIHandler : MonoBehaviour
             if (effect.minimum > 0 || effect.maximum < 100 || effect.effect == nameof(EffectType.Info))
                 preset.depthEnabled = true;
         }
-        return preset;
+    }
+
+    /// <summary>
+    /// Replaces the effect setup with a random allocation of the person DR space (<see cref="RandomDr"/>) for the regions, bones and
+    /// face regions this scene offers. Other cards are removed; layers and model update rates are kept. Applied and remembered like a
+    /// loaded preset, named "Random DR seed", so <see cref="SavePreset(string)"/> can keep it.
+    /// </summary>
+    public bool ApplyRandomDr(int seed, float probability, out RandomDr.Allocation allocation)
+    {
+        allocation = null;
+        if (!Ready()) return false;
+        var offered = new HashSet<string>(ClassSettings.Where(setting => setting.IsBodyPart && setting.ClassID != null)
+            .Select(setting => MiragePresetStore.ClassKey(setting.ClassID)), StringComparer.Ordinal);
+        var drawn = RandomDr.Draw(seed, probability, ids => offered.Contains(MiragePresetStore.ClassKey(ids)),
+            ClassSettings.Any(setting => setting.IsBoneCard), ClassSettings.Any(setting => setting.IsFaceCard));
+        var preset = EmptyPreset("Random DR " + seed);
+        preset.classes.AddRange(drawn.Regions);
+        preset.bones = drawn.Bones;
+        preset.face = drawn.Face;
+        SetModelFlags(preset);
+        if (!TryApplyPreset(preset, true)) return false;
+        allocation = drawn;
+        Debug.Log($"[MIRAGE RANDOM_DR] Seed {seed}, p {drawn.Probability:0.00}: {drawn.Applied} of {drawn.Parameters} parameters applied " +
+                  $"({drawn.Regions.Count} regions, {drawn.Bones?.items.Count ?? 0} bones, {drawn.Face?.items.Count ?? 0} face regions).", this);
+        return true;
+    }
+
+    /// <summary>Removes every effect card (no DR); layers and model update rates are kept. Applied and remembered like a loaded preset.</summary>
+    public bool ResetDr()
+    {
+        if (!Ready()) return false;
+        var preset = EmptyPreset("No DR");
+        SetModelFlags(preset);
+        if (!TryApplyPreset(preset, true)) return false;
+        Debug.Log("[MIRAGE RANDOM_DR] DR reset: all effect cards removed.", this);
+        return true;
     }
 
     private MiragePreset EmptyPreset(string name)
