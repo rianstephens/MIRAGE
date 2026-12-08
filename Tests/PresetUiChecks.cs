@@ -71,7 +71,7 @@ public static class PresetUiChecks
         public EffectSelectorPanel Selector; public PresetProbeHandler Removal;
         public PoseRunner Pose; public FaceRunner Face; public Dictionary<EffectType, PostProcessor> BoneEffects = new Dictionary<EffectType, PostProcessor>();
     }
-    private static Fixture Setup(string directory, bool withPose = false, bool withFace = false)
+    private static Fixture Setup(string directory, bool withPose = false, bool withFace = false, bool withParts = false)
     {
         UnityEngine.Object.Registry.Clear();
         Application.persistentDataPath = directory;
@@ -88,6 +88,7 @@ public static class PresetUiChecks
                 fixture.BoneEffects[type] = Attach(type + " processor", new PostProcessor { Type = type });
         }
         if (withFace) fixture.Face = Attach("Face", new FaceRunner { ModelAsset = new UnityEngine.Object { name = "face_landmarker" } });
+        if (withParts) Attach("Parts", new PartParsingRunner { ModelAsset = new UnityEngine.Object { name = "schp" } });
         fixture.Selector = Attach("Effect selector", new EffectSelectorPanel
         {
             EffectPanelPrefab = Asset("Effect asset", () => EffectCard(EffectType.Outline)),
@@ -235,6 +236,30 @@ public static class PresetUiChecks
               "Face preset not rejected without the face landmark model");
     }
 
+    /// <summary>Random DR (RandomDrChecks: sampler) and the Random/Reset path of the settings UI</summary>
+    private static string CheckRandomDr(string directory)
+    {
+        string sampler = Mirage.Validation.RandomDrChecks.Run();
+        // Settings UI: Random replaces all cards with the drawn regions, bones and face regions; Reset removes them and the models
+        Fixture fixture = Setup(directory, true, true, true);
+        Check(fixture.Ui.ApplyRandomDr(11, 1f, out RandomDr.Allocation drawn), fixture.Ui.LastPresetError);
+        var cards = Cards(fixture.Ui);
+        Check(drawn.Applied == 58 && cards.Count == 9 && cards.Count(card => card.Dr != null) == 7 && fixture.Ui.ActivePresetName == "Random DR 11",
+              "Random DR must show 7 region cards, the bone card and the face card");
+        Check(Mirage.Validation.RandomDrChecks.Json(cards.Single(card => card.BoneDr != null).BoneDr.ToPreset()) == Mirage.Validation.RandomDrChecks.Json(drawn.Bones), "The bone card does not show the drawn levels");
+        Check(fixture.Pose.IsEnabled && fixture.Face.IsEnabled && fixture.Inpainting.IsEnabled && fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId),
+              "Random DR did not start the pose, face and inpainting models");
+        Check(fixture.Ui.SavePreset("Random kept"), fixture.Ui.LastPresetError);
+        Check(fixture.Ui.ResetDr() && Cards(fixture.Ui).Count == 0 && !fixture.Pose.IsEnabled && !fixture.Face.IsEnabled && !fixture.Inpainting.IsEnabled &&
+              fixture.Removal.Values.Count == 0 && !fixture.BoneEffects[EffectType.Opacity].BoneDrRequested, "Reset left DR active");
+        Check(fixture.Ui.LoadPreset("Random kept") && Cards(fixture.Ui).Count == 9, "A saved random allocation did not load");
+        Fixture noFace = Setup(Path.Combine(directory, "no-face"), true, false, true);
+        Check(noFace.Ui.ApplyRandomDr(11, 1f, out drawn) && drawn.Parameters == 37 && drawn.Face == null && Cards(noFace.Ui).Count == 8,
+              "Random DR without the face model must skip the 21 face parameters");
+        Check(!noFace.BoneEffects[EffectType.Outline].BoneDrRequested && !noFace.Ui.GetEffectSettings(EffectType.Outline).Any(), "Random DR applied an outline");
+        return sampler.Replace("PASS ", "") + "; Random and Reset in the settings UI";
+    }
+
     public static string Run()
     {
         CheckRegionDr();
@@ -309,7 +334,8 @@ public static class PresetUiChecks
             Check(fallback.Ui.GetPresetNames().Length == 3 && fallback.Ui.LoadPreset("Outline people"), "Unwritable storage prevented the built-in first-run example");
             CheckBoneCard(Path.Combine(directory, "bones"));
             CheckFaceCard(Path.Combine(directory, "face"));
-            return "PASS: actual preset UI lifecycle, bone-gradient card (apply, presets, scene without pose model), face-gradient card (apply, presets, scene without face model), starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
+            string random = CheckRandomDr(Path.Combine(directory, "random"));
+            return "PASS: actual preset UI lifecycle, bone-gradient card (apply, presets, scene without pose model), face-gradient card (apply, presets, scene without face model), " + random + ", starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
         }
         finally { Directory.Delete(directory, true); }
     }

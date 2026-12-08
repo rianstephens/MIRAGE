@@ -17,6 +17,8 @@ $taskSources = @(
     (Join-Path $taskResources 'UI/Scripts/PipelineUIHandler.cs'),
     (Join-Path $taskResources 'UI/Scripts/ClassPanel.cs'),
     (Join-Path $taskResources 'UI/Scripts/RegionDr.cs'),
+    (Join-Path $taskResources 'UI/Scripts/RandomDr.cs'),
+    (Join-Path $taskResources 'UI/Scripts/Editor/RandomDrChecks.cs'),
     (Join-Path $taskResources 'UI/Scripts/EffectPanel.cs'),
     (Join-Path $taskResources 'UI/Scripts/ToggleClass.cs'),
     (Join-Path $taskResources 'UI/Scripts/UIToggleHandler.cs'),
