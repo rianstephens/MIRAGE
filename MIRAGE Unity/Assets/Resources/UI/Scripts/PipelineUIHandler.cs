@@ -43,7 +43,9 @@ public class PipelineUIHandler : MonoBehaviour
     private EffectSelectorPanel effectSelector;
     private PartParsingRunner partParsingRunner;
     private PoseRunner poseRunner;
-    // Body parts (optional SCHP model) and the bone card (optional pose model) are listed on a second page of the class column
+    private FaceRunner faceRunner;
+    // Body parts (optional SCHP model), the bone card (optional pose model) and the face card (optional face landmark model) are listed
+    // on a second page of the class column
     private readonly List<GameObject> objectToggles = new List<GameObject>();
     private readonly List<GameObject> bodyPartToggles = new List<GameObject>();
 
@@ -57,6 +59,7 @@ public class PipelineUIHandler : MonoBehaviour
             effectSettings[type] = new List<EffectSetting>();
         AddBodyPartClasses();
         AddBoneCard();
+        AddFaceCard();
         if (CheckBoxPrefab == null || CheckBoxContainer == null) return;
         foreach (var setting in ClassSettings)
         {
@@ -65,7 +68,7 @@ public class PipelineUIHandler : MonoBehaviour
             if (checkbox.text != null) checkbox.text.text = setting.ClassName;
             checkbox.ClassSetting = setting;
             classToggles.Add(checkbox);
-            if (setting.IsBodyPart || setting.IsBoneCard)
+            if (setting.IsBodyPart || setting.IsBoneCard || setting.IsFaceCard)
             {
                 checkbox.gameObject.SetActive(false);
                 bodyPartToggles.Add(checkbox.gameObject);
@@ -106,6 +109,18 @@ public class PipelineUIHandler : MonoBehaviour
     }
 
     /// <summary>
+    /// The face-gradient card is only offered if the pose model and the face landmark model are part of the scene with their ONNX files.
+    /// It edits DR per face region (<see cref="FaceDrPanel"/>) that is stored in <see cref="MiragePreset.face"/>, not as object classes.
+    /// </summary>
+    private void AddFaceCard()
+    {
+        var pose = FindAnyObjectByType<PoseRunner>(FindObjectsInactive.Include);
+        if (pose == null || pose.ModelAsset == null || !FaceRunner.IsAvailable(FindAnyObjectByType<FaceRunner>(FindObjectsInactive.Include))) return;
+        if (ClassSettings.Any(item => item.IsFaceCard)) return;
+        ClassSettings.Add(new ClassSetting { ClassName = "Face (gradient)", ClassID = new[] { FaceRegions.CardCode } });
+    }
+
+    /// <summary>
     /// Selectable body regions (the regions of Rixen et al., see <see cref="BodyParts.Regions"/>). Each region is controlled by one
     /// opacity/blur graph (<see cref="RegionDr"/>) instead of individual effect panels.
     /// </summary>
@@ -127,7 +142,8 @@ public class PipelineUIHandler : MonoBehaviour
         var pageSwitch = Instantiate(CheckBoxPrefab, CheckBoxContainer).GetComponent<ToggleClass>();
         if (pageSwitch == null) return;
         pageSwitch.IsPageSwitch = true;
-        string pageName = ClassSettings.Any(setting => setting.IsBodyPart) ? "Body Parts >" : "Bones >";
+        string pageName = ClassSettings.Any(setting => setting.IsBodyPart) ? "Body Parts >"
+            : ClassSettings.Any(setting => setting.IsFaceCard) ? "Bones, Face >" : "Bones >";
         if (pageSwitch.text != null) pageSwitch.text.text = pageName;
         pageSwitch.OnPageSwitch = showBodyParts =>
         {
@@ -162,6 +178,7 @@ public class PipelineUIHandler : MonoBehaviour
         segmentationRunner = FindAnyObjectByType<YOLOSegmentationRunner>();
         partParsingRunner = FindAnyObjectByType<PartParsingRunner>();
         poseRunner = FindAnyObjectByType<PoseRunner>();
+        faceRunner = FindAnyObjectByType<FaceRunner>();
         depthRunner = FindAnyObjectByType<DepthEstimationRunner>();
         var pipeline = FindAnyObjectByType<Pipeline>();
         inpaintingRunner = pipeline != null ? pipeline.ActiveInpaintingModel :
@@ -316,6 +333,13 @@ public class PipelineUIHandler : MonoBehaviour
                 if (preset.bones.items.Any(bone => bone.opacity > 0)) preset.inpaintingEnabled = true;
                 continue;
             }
+            if (panel.FaceDr != null)
+            {
+                // Face regions are not object classes either: stored in their own section
+                preset.face = panel.FaceDr.ToPreset();
+                if (preset.face.items.Any(region => region.opacity > 0)) preset.inpaintingEnabled = true;
+                continue;
+            }
             var category = new MiragePresetClass { classIds = (int[])panel.ClassSetting.ClassID.Clone(), effects = new List<MiragePresetEffect>() };
             if (panel.Dr != null) category.effects.AddRange(panel.Dr.ToEffects());
             foreach (var effect in panel.effectPanels.Where(effect => effect != null))
@@ -386,6 +410,11 @@ public class PipelineUIHandler : MonoBehaviour
         if (preset.bones != null && !ClassSettings.Any(category => category.IsBoneCard))
         {
             error = "This preset uses bone gradients, which need the pose model (PoseEstimation prefab with an ONNX). The current settings were kept.";
+            return false;
+        }
+        if (preset.face != null && !ClassSettings.Any(category => category.IsFaceCard))
+        {
+            error = "This preset uses face gradients, which need the pose model and the face landmark model (see Models/Face/README.md). The current settings were kept.";
             return false;
         }
         var layers = new HashSet<string>(LayerSettings.Where(layer => layer != null).Select(layer => layer.gameObject.name), StringComparer.Ordinal);
@@ -485,6 +514,15 @@ public class PipelineUIHandler : MonoBehaviour
                 replacements.Add(panel);
                 panel.RestoreBoneDr(preset.bones);
             }
+            if (preset.face != null)
+            {
+                ClassSetting faceSetting = ClassSettings.First(item => item.IsFaceCard);
+                var panel = Instantiate(ClassPanelPrefab, ClassContainer).GetComponent<ClassPanel>();
+                if (panel == null) throw new InvalidOperationException("Class panel prefab has no ClassPanel component.");
+                panel.Initialize(faceSetting);
+                replacements.Add(panel);
+                panel.RestoreFaceDr(preset.face);
+            }
         }
         catch (Exception exception)
         {
@@ -496,6 +534,7 @@ public class PipelineUIHandler : MonoBehaviour
         classPanels.AddRange(replacements);
         var selected = new HashSet<string>(preset.classes.Select(category => MiragePresetStore.ClassKey(category.classIds)), StringComparer.Ordinal);
         if (preset.bones != null) selected.Add(MiragePresetStore.ClassKey(new[] { Skeleton.CardCode }));
+        if (preset.face != null) selected.Add(MiragePresetStore.ClassKey(new[] { FaceRegions.CardCode }));
         foreach (var checkbox in classToggles)
             checkbox.SetSelectedWithoutNotify(selected.Contains(MiragePresetStore.ClassKey(checkbox.ClassSetting.ClassID)));
         if (!ApplyData(preset)) return false;
@@ -526,23 +565,39 @@ public class PipelineUIHandler : MonoBehaviour
                     if (type == EffectType.Opacity) AddInpainting(classId, effect.minimum, effect.maximum);
                 }
             }
-            // Bone-gradient DR (pose model). Opacity on bones inpaints whole persons; the Opacity effect redraws every person pixel
-            // with the opacity of the bone field (1 where the bones have no DR).
-            bool bonesActive = BoneDrSet.HasDr(preset.bones) && poseRunner != null && poseRunner.enabled && poseRunner.IsPrepared;
+            // Bone- and face-gradient DR (pose and face landmark models) share one field. Opacity on bones or face regions inpaints
+            // whole persons; the Opacity effect redraws every person pixel with the opacity of the field (1 where nothing has DR).
+            // Unless the person class itself is inpainted, the fill is shown only where the field changes the person
+            // (InpaintingRunner.PersonOnlyForFieldOpacity), so unchanged regions stay the camera image and outside DR patches.
+            bool poseReady = poseRunner != null && poseRunner.enabled && poseRunner.IsPrepared;
+            bool bonesActive = BoneDrSet.HasDr(preset.bones) && poseReady;
+            bool facesActive = FaceDrSet.HasDr(preset.face) && poseReady && faceRunner != null && faceRunner.enabled && faceRunner.IsPrepared;
             if (BoneDrSet.HasDr(preset.bones) && !bonesActive)
                 Debug.LogWarning("[MIRAGE PRESET] Bone gradients were not applied: the pose model is not running. Check the PoseEstimation object.", this);
+            if (FaceDrSet.HasDr(preset.face) && !facesActive)
+                Debug.LogWarning("[MIRAGE PRESET] Face gradients were not applied: the pose or face landmark model is not running. See Models/Face/README.md.", this);
             if (poseRunner != null)
             {
                 poseRunner.SetBoneDr(BoneDrSet.ToValues(preset.bones), preset.bones != null ? preset.bones.fade : Skeleton.DefaultFade);
-                poseRunner.IsEnabled = bonesActive;
+                poseRunner.IsEnabled = bonesActive || facesActive;
             }
-            if (bonesActive && poseRunner.UsesOpacity) AddInpainting(BodyParts.PersonClassId, 0, 100);
+            if (faceRunner != null)
+            {
+                faceRunner.SetFaceDr(FaceDrSet.ToValues(preset.face), preset.face != null ? preset.face.fade : FaceRegions.DefaultFade);
+                faceRunner.IsEnabled = facesActive;
+            }
+            bool fieldOpacity = (bonesActive && poseRunner.UsesOpacity) || (facesActive && faceRunner.UsesOpacity);
+            bool personInpainted = effectSettings[EffectType.Inpainting].Any(setting => setting.ClassID == BodyParts.PersonClassId);
+            if (fieldOpacity) AddInpainting(BodyParts.PersonClassId, 0, 100);
+            if (inpaintingRunner != null) inpaintingRunner.PersonOnlyForFieldOpacity = fieldOpacity && !personInpainted;
             foreach (var handler in effectHandlers)
                 if (handler != null && effectSettings.TryGetValue(handler.EffectType, out List<EffectSetting> settings))
                     handler.UpdateClasses(settings);
+            float maxOutlinePx = Mathf.Max(bonesActive ? poseRunner.MaxOutlinePx : 0f, facesActive ? faceRunner.MaxOutlinePx : 0f);
             foreach (var handler in effectHandlers)
                 if (handler is PostProcessor processor)
-                    processor.SetBoneDr(bonesActive && poseRunner.UsesEffect(processor.EffectType), bonesActive ? poseRunner.MaxOutlinePx : 0f);
+                    processor.SetBoneDr((bonesActive && poseRunner.UsesEffect(processor.EffectType)) ||
+                                        (facesActive && faceRunner.UsesEffect(processor.EffectType)), maxOutlinePx);
             foreach (var layer in preset.layers)
             {
                 var toggle = LayerSettings.FirstOrDefault(item => item != null && item.gameObject.name == layer.name);
@@ -574,7 +629,8 @@ public class PipelineUIHandler : MonoBehaviour
             if (pipeline != null) pipeline.NotifySettingsChanged();
             try
             {
-                if (StudyManager.Instance != null) StudyManager.Instance.LogSettings(effectSettings, LayerSettings, bonesActive ? preset.bones : null);
+                if (StudyManager.Instance != null)
+                    StudyManager.Instance.LogSettings(effectSettings, LayerSettings, bonesActive ? preset.bones : null, facesActive ? preset.face : null);
             }
             catch (Exception)
             {
@@ -635,8 +691,11 @@ public struct ClassSetting
     public int[] ClassID;
 
     /// <summary>True if this setting selects body parts of a person instead of an object class</summary>
-    public bool IsBodyPart => ClassID != null && ClassID.Length > 0 && BodyParts.IsPartId(ClassID[0]) && !IsBoneCard;
+    public bool IsBodyPart => ClassID != null && ClassID.Length > 0 && BodyParts.IsPartId(ClassID[0]) && !IsBoneCard && !IsFaceCard;
 
     /// <summary>True if this setting is the bone-gradient card (pose model), which is not an object class</summary>
     public bool IsBoneCard => ClassID != null && ClassID.Length == 1 && ClassID[0] == Skeleton.CardCode;
+
+    /// <summary>True if this setting is the face-gradient card (face landmark model), which is not an object class</summary>
+    public bool IsFaceCard => ClassID != null && ClassID.Length == 1 && ClassID[0] == FaceRegions.CardCode;
 }

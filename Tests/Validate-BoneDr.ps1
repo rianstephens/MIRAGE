@@ -8,7 +8,9 @@ $taskSources = @(
     (Join-Path $taskResources 'Models/Pose/Skeleton.cs'),
     (Join-Path $taskResources 'Models/Pose/PoseTracking.cs'),
     (Join-Path $taskResources 'UI/Scripts/RegionDr.cs'),
+    (Join-Path $taskResources 'UI/Scripts/GradientDrSet.cs'),
     (Join-Path $taskResources 'UI/Scripts/BoneDrSet.cs'),
+    (Join-Path $taskResources 'Models/Face/FaceRegions.cs'),
     (Join-Path $taskResources 'UI/Scripts/Presets/MiragePresetStore.cs'),
     (Join-Path $PSScriptRoot 'BoneDrChecks.cs')
 )

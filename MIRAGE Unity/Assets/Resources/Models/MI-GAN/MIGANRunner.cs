@@ -135,7 +135,8 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
 
         // This copies selection/masks before its first yield. Pipeline supplies
         // an immutable camera snapshot for the complete inference operation.
-        yield return masks.Build(yolo, depthBuffer, SelectedClasses, UseDepthFilter, DilationPixels, FeatherPixels);
+        yield return masks.Build(yolo, depthBuffer, SelectedClasses, UseDepthFilter, DilationPixels, FeatherPixels,
+            PersonOnlyForFieldOpacity ? FieldBuffer : null);
         if (!masks.HasTargets)
         {
             ClearOutput();
@@ -152,13 +153,13 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
             InpaintingCropUtility.BuildRegions(masks.PixelBounds, masks.MaskWidth, masks.MaskHeight,
                 OutputWidth, OutputHeight, (float)InputWidth / InputHeight, ContextFraction,
                 MinimumContextPixels, DilationPixels + FeatherPixels + 1, MaximumCropsPerFrame, crops);
-            yield return RunCrops(input, masks.AlphaMask);
+            yield return RunCrops(input, masks.HoleMask, masks.AlphaMask);
             if (EnableTemporalStabilization && historyValid &&
                 runHistoryGeneration == historyGeneration &&
                 Time.realtimeSinceStartupAsDouble - lastModelRefreshTime <= Mathf.Max(0.05f, MaximumStabilizationGapSeconds))
             {
                 if (!flowComputedThisFrame)
-                    DispatchMotionField(input, masks.AlphaMask);
+                    DispatchMotionField(input, masks.HoleMask);
                 ApplyTemporalStabilization();
             }
             reusedFrames = 0;
@@ -166,7 +167,7 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         }
 
         if (useHistory && runHistoryGeneration == historyGeneration && currentSettings == ComputeSettingsHash())
-            StoreHistory(input, masks.AlphaMask);
+            StoreHistory(input, masks.HoleMask);
         PublishOutput();
     }
 
@@ -194,12 +195,13 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         Rect region = InpaintingCropUtility.FitAspect(new Rect(0, 0, OutputWidth, OutputHeight),
             OutputWidth, OutputHeight, (float)InputWidth / InputHeight);
         crops.Add(new Rect(region.x / OutputWidth, region.y / OutputHeight, region.width / OutputWidth, region.height / OutputHeight));
-        yield return RunCrops(inputs[0], directMask);
+        yield return RunCrops(inputs[0], directMask, directMask);
         if (MaskImage != null) MaskImage.texture = directMask;
         PublishOutput();
     }
 
-    private IEnumerator RunCrops(Texture input, RenderTexture alphaMask)
+    /// <summary>The model fills <paramref name="holeMask"/>; the overlay shows the fill where <paramref name="alphaMask"/> is above 0</summary>
+    private IEnumerator RunCrops(Texture input, RenderTexture holeMask, RenderTexture alphaMask)
     {
         InpaintingMaskBuilder.ClearTexture(outputTexture);
         LastCropCount = crops.Count;
@@ -211,7 +213,7 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
             processing.SetInt("ModelHeight", InputHeight);
             processing.SetVector("CropRect", rect);
             processing.SetTexture(prepareCropKernel, "Frame", input);
-            processing.SetTexture(prepareCropKernel, "AlphaMask", alphaMask);
+            processing.SetTexture(prepareCropKernel, "HoleMask", holeMask);
             processing.SetBuffer(prepareCropKernel, "ImageTensor", ComputeTensorData.Pin(inputTensor).buffer);
             processing.SetBuffer(prepareCropKernel, "HoleTensor", ComputeTensorData.Pin(inputMaskTensor).buffer);
             processing.Dispatch(prepareCropKernel, Mathf.CeilToInt(InputWidth / 8f), Mathf.CeilToInt(InputHeight / 8f), 1);
@@ -250,7 +252,8 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         outputTensor = null;
     }
 
-    private void DispatchMotionField(Texture input, RenderTexture alphaMask)
+    /// <summary>Background motion; <paramref name="holeMask"/> (this frame) and previousMask exclude the filled regions</summary>
+    private void DispatchMotionField(Texture input, RenderTexture holeMask)
     {
         int motionWidth = Mathf.Clamp(MotionResolution, 128, 512);
         int motionHeight = Mathf.Max(1, Mathf.RoundToInt(motionWidth * (float)OutputHeight / OutputWidth));
@@ -266,7 +269,7 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         processing.SetFloat("MinMotionUniqueness", Mathf.Clamp(MinimumMotionUniqueness, 0, 0.05f));
         processing.SetTexture(motionKernel, "Frame", input);
         processing.SetTexture(motionKernel, "PreviousFrame", previousFrame);
-        processing.SetTexture(motionKernel, "AlphaMask", alphaMask);
+        processing.SetTexture(motionKernel, "AlphaMask", holeMask);
         processing.SetTexture(motionKernel, "PreviousMask", previousMask);
         processing.SetTexture(motionKernel, "FlowResult", rawFlow);
         processing.Dispatch(motionKernel, groupsX, groupsY, 1);
@@ -298,7 +301,7 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         int generation = historyGeneration;
         int reuseSettings = ComputeSettingsHash();
 
-        DispatchMotionField(input, masks.AlphaMask);
+        DispatchMotionField(input, masks.HoleMask);
         onFlowComputed?.Invoke(true);
         processing.SetBuffer(resetStatsKernel, "ReuseStats", reuseStats);
         processing.Dispatch(resetStatsKernel, 1, 1, 1);
@@ -338,11 +341,11 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
         LastRunReusedHistory = true;
     }
 
-    private void StoreHistory(Texture input, RenderTexture alphaMask)
+    private void StoreHistory(Texture input, RenderTexture holeMask)
     {
         Graphics.Blit(input, previousFrame);
         Graphics.Blit(outputTexture, previousOverlay);
-        Graphics.Blit(alphaMask, previousMask);
+        Graphics.Blit(holeMask, previousMask);
         historyValid = true;
     }
 

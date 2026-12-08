@@ -21,6 +21,8 @@ public sealed class MiragePreset
     public string depthModel;
     /// <summary>Optional bone-gradient DR (pose model); absent in older presets</summary>
     public MiragePresetBones bones;
+    /// <summary>Optional face-gradient DR (pose and face landmark models); absent in older presets</summary>
+    public MiragePresetFace face;
 }
 
 /// <summary>Bone-gradient DR: DR per bone (see Skeleton.BoneNames) with smooth gradients between the bones (see Skeleton)</summary>
@@ -38,6 +40,28 @@ public sealed class MiragePresetBone
 {
     public string bone;
     /// <summary>0 = no DR, 1 = bone removed (inpainting shows)</summary>
+    public float opacity;
+    /// <summary>0 = no blur, 1 = strongest blur</summary>
+    public float blur;
+    /// <summary>Outline thickness in pixels</summary>
+    public float outline;
+}
+
+/// <summary>Face-gradient DR: DR per face region (see FaceRegions.RegionNames) with smooth gradients between the regions (see FaceRegions)</summary>
+[Serializable]
+public sealed class MiragePresetFace
+{
+    /// <summary>Part of each region's depth used for the gradient into the neighbouring regions (0.1-1, 1 = from region centre to region centre)</summary>
+    public float fade;
+    /// <summary>Regions with DR; regions not listed have no DR</summary>
+    public List<MiragePresetFaceRegion> items;
+}
+
+[Serializable]
+public sealed class MiragePresetFaceRegion
+{
+    public string region;
+    /// <summary>0 = no DR, 1 = region removed (inpainting shows)</summary>
     public float opacity;
     /// <summary>0 = no blur, 1 = strongest blur</summary>
     public float blur;
@@ -215,6 +239,19 @@ public sealed class MiragePresetStore
                     !Finite(bone.opacity) || bone.opacity < 0 || bone.opacity > 1 || !Finite(bone.blur) || bone.blur < 0 || bone.blur > 1 ||
                     !Finite(bone.outline) || bone.outline < 0 || bone.outline > 100)
                     return Invalid("The preset contains an unknown bone or an invalid bone DR value.", out error);
+        }
+        if (preset.face != null)
+        {
+            var face = preset.face;
+            if (!Finite(face.fade) || face.fade < FaceRegions.MinFade || face.fade > FaceRegions.MaxFade || face.items == null ||
+                face.items.Count > FaceRegions.RegionCount)
+                return Invalid("The preset contains invalid face gradient settings.", out error);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var region in face.items)
+                if (region == null || FaceRegions.RegionIndex(region.region) < 0 || !names.Add(region.region) ||
+                    !Finite(region.opacity) || region.opacity < 0 || region.opacity > 1 || !Finite(region.blur) || region.blur < 0 ||
+                    region.blur > 1 || !Finite(region.outline) || region.outline < 0 || region.outline > 100)
+                    return Invalid("The preset contains an unknown face region or an invalid face DR value.", out error);
         }
         var layers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var layer in preset.layers)

@@ -12,7 +12,7 @@ $taskSources = @(
 )
 foreach ($taskSource in @(
     'Models/ModelRunner.cs','Models/SegmentationRunner.cs','Models/DepthEstimationRunner.cs','Models/InpaintingRunner.cs',
-    'Models/DepthAnthing/DepthAnythingRunner.cs','Models/YOLO/YOLORunner.cs','Models/SCHP/BodyParts.cs','Models/SCHP/PartParsingRunner.cs','Models/Pose/Skeleton.cs','Models/Pose/PoseTracking.cs','Models/Pose/PoseRunner.cs','Models/Pipeline.cs','Scripts/CameraInput.cs',
+    'Models/DepthAnthing/DepthAnythingRunner.cs','Models/YOLO/YOLORunner.cs','Models/SCHP/BodyParts.cs','Models/SCHP/PartParsingRunner.cs','Models/Pose/Skeleton.cs','Models/Pose/PoseTracking.cs','Models/Pose/PoseRunner.cs','Models/Face/FaceRegions.cs','Models/Face/FaceTracking.cs','Models/Face/FaceRunner.cs','Models/Pipeline.cs','Scripts/CameraInput.cs',
     'PostProcessing/CPUPostProcessor.cs','PostProcessing/PostProcessor.cs','PostProcessing/ImagePostProcessor.cs',
     'PostProcessing/ImageCopyPostProcessor.cs','PostProcessing/GaussianBlurImagePostProcessor.cs','PostProcessing/ObjectInfoPostProcessor.cs',
     'Models/MI-GAN/InpaintingMaskBuilder.cs','Models/MI-GAN/InpaintingCropUtility.cs','Models/MI-GAN/MIGANRunner.cs',

@@ -15,6 +15,9 @@ public class ClassPanel : MonoBehaviour
     /// <summary>Creates the skeleton editor of the bone-gradient card. Registered by <c>BoneDrPanel</c>.</summary>
     public static Action<ClassPanel> BoneControlFactory;
 
+    /// <summary>Creates the face editor of the face-gradient card. Registered by <c>FaceDrPanel</c>.</summary>
+    public static Action<ClassPanel> FaceControlFactory;
+
     // The factories are not reset for Fast Enter Play Mode: they only point to static methods (no scene state), and the widgets register
     // them at SubsystemRegistration, the same phase a reset would run in, in an unspecified order (a reset could remove them).
 
@@ -39,14 +42,26 @@ public class ClassPanel : MonoBehaviour
     /// <summary>Raised when <see cref="BoneDr"/> was changed from code (preset load), so the editor can redraw</summary>
     public event Action BoneDrRestored;
 
+    /// <summary>DR per face region if this panel is the face-gradient card (face landmark model), else null</summary>
+    public FaceDrSet FaceDr { get; private set; }
+
+    /// <summary>Raised when <see cref="FaceDr"/> was changed from code (preset load), so the editor can redraw</summary>
+    public event Action FaceDrRestored;
+
     public void Initialize(ClassSetting setting) {
         ClassSetting = setting;
-        if (classNameText != null) classNameText.text = setting.IsBodyPart || setting.IsBoneCard ? "Person: " + setting.ClassName : setting.ClassName;
+        if (classNameText != null)
+            classNameText.text = setting.IsBodyPart || setting.IsBoneCard || setting.IsFaceCard ? "Person: " + setting.ClassName : setting.ClassName;
         if (effectPanels == null) effectPanels = new List<EffectPanel>();
         if (setting.IsBoneCard && BoneDr == null)
         {
             BoneDr = new BoneDrSet();
             BoneControlFactory?.Invoke(this);
+        }
+        else if (setting.IsFaceCard && FaceDr == null)
+        {
+            FaceDr = new FaceDrSet();
+            FaceControlFactory?.Invoke(this);
         }
         else if (setting.IsBodyPart && Dr == null)
         {
@@ -67,6 +82,12 @@ public class ClassPanel : MonoBehaviour
         BoneDrRestored?.Invoke();
     }
 
+    public void RestoreFaceDr(MiragePresetFace face) {
+        if (FaceDr == null) return;
+        FaceDr.Load(face);
+        FaceDrRestored?.Invoke();
+    }
+
     public void AddEffectPanel(EffectPanel effectPanel) {
         if (effectPanels == null) effectPanels = new List<EffectPanel>();
         if (effectPanel == null || effectPanels.Contains(effectPanel)) return;
@@ -80,8 +101,8 @@ public class ClassPanel : MonoBehaviour
 
 
     public void OnAddEffectButtonPress() {
-        // Body regions and bones are controlled by their own editors only
-        if (Dr != null || BoneDr != null) return;
+        // Body regions, bones and face regions are controlled by their own editors only
+        if (Dr != null || BoneDr != null || FaceDr != null) return;
         if (EffectSelectorPanel.Instance != null) EffectSelectorPanel.Instance.SwitchClassPanel(this);
     }
 }

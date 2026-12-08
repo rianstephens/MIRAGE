@@ -30,7 +30,14 @@ function Invoke-MirageRoslynHarness {
 
     # Windows PowerShell 5.1 fallback: perform strict Roslyn C# compilation verification
     # (including UNITY_6000_4_OR_NEWER for Unity 6.6/6.7) using Unity's bundled Roslyn compiler.
-    $unityEditors = @(Get-ChildItem 'C:\Program Files\Unity\Hub\Editor' -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+    # Default Unity Hub location plus the custom install location set in Unity Hub (secondaryInstallPath.json)
+    $editorRoots = @('C:\Program Files\Unity\Hub\Editor')
+    $hubInstallPath = Join-Path $env:APPDATA 'UnityHub\secondaryInstallPath.json'
+    if (Test-Path -LiteralPath $hubInstallPath) {
+        $customRoot = [string](Get-Content -LiteralPath $hubInstallPath -Raw | ConvertFrom-Json)
+        if (-not [string]::IsNullOrWhiteSpace($customRoot)) { $editorRoots += $customRoot }
+    }
+    $unityEditors = @($editorRoots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -ErrorAction SilentlyContinue } | Sort-Object Name -Descending)
     $cscDll = $null
     $dotnetExe = $null
     $netCoreDir = $null

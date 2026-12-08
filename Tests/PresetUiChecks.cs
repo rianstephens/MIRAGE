@@ -69,9 +69,9 @@ public static class PresetUiChecks
     {
         public PipelineUIHandler Ui; public DepthEstimationRunner Depth; public InpaintingRunner Inpainting;
         public EffectSelectorPanel Selector; public PresetProbeHandler Removal;
-        public PoseRunner Pose; public Dictionary<EffectType, PostProcessor> BoneEffects = new Dictionary<EffectType, PostProcessor>();
+        public PoseRunner Pose; public FaceRunner Face; public Dictionary<EffectType, PostProcessor> BoneEffects = new Dictionary<EffectType, PostProcessor>();
     }
-    private static Fixture Setup(string directory, bool withPose = false)
+    private static Fixture Setup(string directory, bool withPose = false, bool withFace = false)
     {
         UnityEngine.Object.Registry.Clear();
         Application.persistentDataPath = directory;
@@ -87,6 +87,7 @@ public static class PresetUiChecks
             foreach (var type in new[] { EffectType.Opacity, EffectType.GaussianBlur, EffectType.Outline, EffectType.ColorArea })
                 fixture.BoneEffects[type] = Attach(type + " processor", new PostProcessor { Type = type });
         }
+        if (withFace) fixture.Face = Attach("Face", new FaceRunner { ModelAsset = new UnityEngine.Object { name = "face_landmarker" } });
         fixture.Selector = Attach("Effect selector", new EffectSelectorPanel
         {
             EffectPanelPrefab = Asset("Effect asset", () => EffectCard(EffectType.Outline)),
@@ -195,6 +196,45 @@ public static class PresetUiChecks
         Check(!noPose.Ui.LoadPreset("Bones example") && noPose.Ui.LastPresetError.Contains("pose model") && Cards(noPose.Ui).SequenceEqual(before), "Bone preset not rejected without the pose model");
     }
 
+    /// <summary>Face-gradient card: UI state -> face and pose stages, effect processors, inpainting; preset round trip; scene without face model</summary>
+    private static void CheckFaceCard(string directory)
+    {
+        Fixture fixture = Setup(directory, true, true);
+        var faceSetting = fixture.Ui.ClassSettings.Single(setting => setting.IsFaceCard);
+        Check(!faceSetting.IsBodyPart && !faceSetting.IsBoneCard, "The face card must not be treated as a body part or as the bone card");
+        fixture.Ui.ToggleClass(true, faceSetting);
+        var card = Cards(fixture.Ui).Single();
+        Check(card.FaceDr != null && card.BoneDr == null && card.Dr == null, "The face card must edit face DR");
+        card.FaceDr.Regions[FaceRegions.Mouth].Set(1f, 0.5f);
+        card.FaceDr.Regions[FaceRegions.LeftEye].SetOutline(8f);
+        card.FaceDr.SetFade(0.4f);
+        Check(fixture.Ui.ApplyChanges(), fixture.Ui.LastPresetError);
+        Check(fixture.Face.IsEnabled && fixture.Pose.IsEnabled, "Face DR must run the face stage and the pose stage it depends on");
+        Check(fixture.Face.Fade == 0.4f && fixture.Face.Values[FaceRegions.Mouth].Opacity == 1f &&
+              Math.Abs(fixture.Face.Values[FaceRegions.Mouth].Blur - 0.5f) < 1e-5f && fixture.Face.Values[FaceRegions.LeftEye].Outline == 8f, "Face DR did not reach the face model");
+        Check(!fixture.Pose.UsesOpacity && !fixture.Pose.UsesBlur, "Face DR must not set bone DR");
+        Check(fixture.BoneEffects[EffectType.Opacity].BoneDrRequested && fixture.BoneEffects[EffectType.GaussianBlur].BoneDrRequested &&
+              fixture.BoneEffects[EffectType.Outline].BoneDrRequested && fixture.BoneEffects[EffectType.Outline].BoneOutlinePx == 8f &&
+              !fixture.BoneEffects[EffectType.ColorArea].BoneDrRequested, "Effects did not get the face field");
+        Check(fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId) && fixture.Inpainting.IsEnabled, "Face opacity must inpaint whole persons");
+        Check(fixture.Ui.SavePreset("Face example"), fixture.Ui.LastPresetError);
+        fixture.Ui.ToggleClass(false, faceSetting);
+        Check(Cards(fixture.Ui).Count == 0, "Face card was not removed");
+        Check(fixture.Ui.LoadPreset("Face example"), fixture.Ui.LastPresetError);
+        var restored = Cards(fixture.Ui).Single();
+        Check(restored.FaceDr != null && restored.FaceDr.Fade == 0.4f && restored.FaceDr.Regions[FaceRegions.Mouth].Opacity == 1f &&
+              restored.FaceDr.Regions[FaceRegions.LeftEye].OutlinePx == 8 && restored.FaceDr.Regions[FaceRegions.Nose].IsIdentity, "Face card did not restore");
+        Check(fixture.Ui.LoadPreset("Outline people"), fixture.Ui.LastPresetError);
+        Check(!fixture.Face.IsEnabled && !fixture.Pose.IsEnabled && !fixture.BoneEffects[EffectType.Opacity].BoneDrRequested &&
+              !fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId), "Face DR stayed active after loading a preset without face DR");
+        // Without the face landmark model the face preset is rejected and nothing changes
+        Fixture noFace = Setup(directory, true);
+        var before = Cards(noFace.Ui).ToList();
+        Check(!noFace.Ui.ClassSettings.Any(setting => setting.IsFaceCard), "Face card offered without the face landmark model");
+        Check(!noFace.Ui.LoadPreset("Face example") && noFace.Ui.LastPresetError.Contains("face landmark model") && Cards(noFace.Ui).SequenceEqual(before),
+              "Face preset not rejected without the face landmark model");
+    }
+
     public static string Run()
     {
         CheckRegionDr();
@@ -268,7 +308,8 @@ public static class PresetUiChecks
             Fixture fallback = Setup(unavailable);
             Check(fallback.Ui.GetPresetNames().Length == 3 && fallback.Ui.LoadPreset("Outline people"), "Unwritable storage prevented the built-in first-run example");
             CheckBoneCard(Path.Combine(directory, "bones"));
-            return "PASS: actual preset UI lifecycle, bone-gradient card (apply, presets, scene without pose model), starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
+            CheckFaceCard(Path.Combine(directory, "face"));
+            return "PASS: actual preset UI lifecycle, bone-gradient card (apply, presets, scene without pose model), face-gradient card (apply, presets, scene without face model), starter/read-only fallback, card/control restoration, typed opacity dependency, Start callbacks, last session, ESC visibility, and invalid-load/unit/model rejection.";
         }
         finally { Directory.Delete(directory, true); }
     }

@@ -16,8 +16,10 @@ This repository ([rianstephens/MIRAGE](https://github.com/rianstephens/MIRAGE)) 
 |---|---|---|---|
 | **Body region DR** | Opacity, blur and outline per body region (head, arms, legs, glasses, shirt, shoes, shorts; regions of Rixen et al., CHI '21), set with a 2D opacity/blur graph and an outline slider | SCHP (LIP) or SegFormer-B0 (ATR) | [Models/SCHP/README.md](Models/SCHP/README.md) |
 | **Bone-gradient DR** | Opacity, blur and outline per bone of the skeleton (head, chest, belly, upper arms, forearms, thighs, shins) that blend smoothly into each other over the body, e.g. no DR at the head, full DR at the belly, none at the legs | YOLO26n-pose | [Models/Pose/README.md](Models/Pose/README.md) |
-| **Combined DR** | Body regions and bone gradients work at the same time; per pixel and effect the stronger DR wins. Blur and opacity on the same region now combine (before, the blur hid the opacity). | – | [Effects](#available-effects) |
+| **Face-gradient DR** | Opacity, blur and outline per face region (forehead, brows, eyes, nose, cheeks, mouth, chin) that blend smoothly into each other, e.g. full DR at the mouth fading out into cheeks and chin | MediaPipe Face Landmarker + YOLO26n-pose | [Models/Face/README.md](Models/Face/README.md) |
+| **Combined DR** | Body regions, bone gradients and face gradients work at the same time; per pixel and effect the stronger DR wins. Blur and opacity on the same region now combine (before, the blur hid the opacity). | – | [Effects](#available-effects) |
 | **Live Quest 3 / 3S** | The headset's front camera is the input (Passthrough Camera API over Meta Horizon Link); the DR video is shown in the headset, registered to the world; the DR settings are changed on the PC screen (or in the headset with a controller) | – | [Meta Quest 3 / 3S over Link](#meta-quest-3--3s-over-link-vr-scene) |
+| **Gaussian splat person** | A 3DGS scan of a person stands still on the floor in front of the viewer; it is composited into the camera images, so all DR effects process it like a physical person | – | [Gaussian splat person](#gaussian-splat-person) |
 | **Resolution profiles** | Low / Medium / High / Ultra for camera, displayed image and DR masks, switchable while running, with a live frame-rate readout | – | [Resolution profiles](#resolution-profiles) |
 
 Without the optional models MIRAGE works as before; the related UI is hidden.
@@ -57,9 +59,10 @@ MIRAGE runs ONNX models with Unity Inference Engine (`com.unity.ai.inference` 2.
 |---|---|---|---|---|
 | YOLO26s-seg (Ultralytics) | Object detection and instance segmentation (every effect) | **Required** | `YOLO` | [below](#object-detection-and-segmentation-yolo) |
 | Depth Anything 3 Small (`DA3-SMALL-504`) | Relative depth: distance ranges of effects, distance labels | Optional (effects apply by class without it); see [Known issues](#known-issues) | `DepthAnything` | [below](#depth-estimation-depth-anything-3) |
-| MI-GAN | Inpainting: *Remove*, *Opacity*, *Outline only*, *Scale down*, region and bone opacity | Required for removal / opacity | `MI-GAN` | [below](#inpainting-mi-gan) |
+| MI-GAN | Inpainting: *Remove*, *Opacity*, *Outline only*, *Scale down*, region, bone and face opacity | Required for removal / opacity | `MI-GAN` | [below](#inpainting-mi-gan) |
 | SCHP (LIP), or SegFormer-B0 (ATR) | Body region DR | Optional | `PartParsing` | [Models/SCHP/README.md](Models/SCHP/README.md) |
 | YOLO26n-pose (Ultralytics, COCO-17 keypoints) | Bone-gradient DR | Optional | `PoseEstimation` | [below](#pose-yolo26-pose) |
+| MediaPipe Face Landmarker (478 landmarks) | Face-gradient DR | Optional (needs the pose model) | `PoseEstimation/FaceLandmarks` | [Models/Face/README.md](Models/Face/README.md) |
 | Moebius | Inpainting quality comparison (local Python server, not ONNX) | Optional | – | [Models/Moebius/README.md](Models/Moebius/README.md) |
 
 Check each model's licence before use; the Ultralytics YOLO models are AGPL-3.0 (stated in their ONNX metadata).
@@ -123,16 +126,18 @@ python Models/Pose/check_pose_onnx.py path/to/yolo26n-pose.onnx path/to/image.jp
    - video: add the video to the `VideoPlayer` child (runtime video controls are included);
    - external texture or Unity camera: `UseExternalTextureInput`, with `ExternalSourceTexture`, `ExternalSourceCamera` or `SubmitExternalFrame(...)` (CAVE virtual cameras, stereo rigs, Spout/NDI feeds).
 3. Below `Models`, assign the ONNX files to the **Model Asset** fields (see [Models](#models)). In `Desktop UI` and `VR` the `PartParsing` and `PoseEstimation` objects are already in the scene; in other scenes drag `Assets/Resources/Models/SCHP/PartParsing.prefab` and `Assets/Resources/Models/Pose/PoseEstimation.prefab` below `Models`.
-4. Press Play and set the effects in the UI. **ESC** opens and closes the settings; closing applies and remembers them. Presets store everything, including body regions and bones.
+4. Press Play and set the effects in the UI. **ESC** opens and closes the settings; closing applies and remembers them. Presets store everything, including body regions, bones and face regions.
 
 For dual-viewpoint / multi-occupant CAVE setups configure `SecondaryViewpoints` on `Pipeline` (one shared perception pass, per-viewpoint effects), or one `Pipeline` per feed with explicit `sourceInput` and `postProcessorsRoot` (`RegisterAsGlobalInstance = false` on secondary inputs).
 
-The pipeline processes one immutable camera snapshot per iteration. With `Run As Sequence` off, segmentation, depth and pose run concurrently on that snapshot; body parts, object depth, the bone field and inpainting follow. The previous complete frame stays visible during processing, and newer camera frames replace older unprocessed ones.
+The pipeline processes one immutable camera snapshot per iteration. With `Run As Sequence` off, segmentation, depth, pose and face landmarks run concurrently on that snapshot; body parts, object depth, the bone and face field and inpainting follow. The previous complete frame stays visible during processing, and newer camera frames replace older unprocessed ones.
 
 ## DR of people
 
 ### Body regions
 In the class column, switch to the second page (**Body Parts >**) and tick a region. Its card shows a 2D graph (x = opacity DR, y = blur DR, each 0 to 1; click or drag) and an outline slider (0 to 50 px). Regions the assigned model cannot predict are hidden. Details: [Models/SCHP/README.md](Models/SCHP/README.md).
+
+Opacity on a body region removes the whole person from the inpainting model's input, so the fill comes from the background around the person and never from neighbouring regions (arms, neck, feet). Only the selected region shows the fill.
 
 ### Bone gradients
 On the same page tick **Bones (gradient)**. The card shows a front-view skeleton (the person's left is on the right):
@@ -141,7 +146,25 @@ On the same page tick **Bones (gradient)**. The card shows a front-view skeleton
 2. Set the DR of the selected bones with the opacity/blur graph and the outline slider. **Reset** removes their DR.
 3. **Fade** sets how much of each bone is used for the gradient into its neighbours: 100% = the DR changes continuously from bone centre to bone centre.
 
+Bone opacity inpaints every person in the frame and redraws each person pixel with its DR. The fill shows only where the field has DR, and a redrawn pixel keeps the frame's colour: effects write in the sRGB encoding of the overlays (`OutputColor` in `SegmentationCommon.hlsl`). Bones without DR therefore look unchanged on the desktop and stay outside the DR patches in the headset.
+
 Bones without DR count as 0, so setting only **Belly** to opacity 1 gives: head 0, chest centre 0, chest/belly joint 0.5, belly centre 1, pelvis 0.33, thighs 0. Each joint takes the mean DR of the bones meeting there, and along each bone the DR ramps from the joint value to the bone's own value at its centre, without hard edges (largest step between neighbouring pixels in the checks: 0.054). Poses are tracked and smoothed over frames (One Euro filter) and assigned to the segmented persons; persons without a pose get no bone DR. Model, settings and limitations: [Models/Pose/README.md](Models/Pose/README.md).
+
+### Face gradients
+On the same page tick **Face (gradient)**. The card shows a front view of the face with ten regions (forehead, brows, eyes, nose, cheeks, mouth, chin; the person's left is on the right). Selection, the opacity/blur graph, the outline slider, **Fade**, **All** / **None** / **Reset** work as on the bone card. Regions without DR count as 0, so mouth 1 fades out into cheeks, nose and chin. Faces are found from the poses (nose and eyes) and tracked with the face landmarks. Face DR and bone DR share one field; per pixel the stronger DR wins. Setup, the field and limitations: [Models/Face/README.md](Models/Face/README.md).
+
+### Parameter space
+For optimisation studies, such as human-in-the-loop Bayesian optimisation, the DR of people has 86 parameters. The table leaves out the effects of the whole person class (opacity, blur, Kuwahara, colour, outline and inpainting on the person card).
+
+| Mechanism | Items | Parameters | Total |
+|---|---|---|---|
+| Body regions | 7: head, arms, legs, glasses, shirt, shoes, shorts | opacity, blur and outline per item | 21 |
+| Bones | 11: head, chest, belly, left and right upper arm, forearm, thigh and shin | opacity, blur and outline per item, one fade | 34 |
+| Face regions | 10: forehead, left and right brow, eye and cheek, nose, mouth, chin | opacity, blur and outline per item, one fade | 31 |
+
+Opacity and blur range from 0 to 1 in steps of 0.01 (blur 1 is a Gaussian sigma of 16 px). Outline ranges from 0 to 50 px in whole pixels. Fade ranges from 0.1 to 1. Presets store all 86 values (`MiragePresetStore`).
+
+A Gaussian process needs about 10 evaluations per dimension ([Loeppky et al., 2009](https://doi.org/10.1198/TECH.2009.08040)). A headset session gives about 40 to 60 judgements, so an optimisation should use 4 to 8 parameters. Use one mechanism per study, because the three mechanisms overlap and the stronger DR wins per pixel. Fix the outline at 0 and the fade at 1, tie left and right items, and keep the items the research question targets.
 
 ## Meta Quest 3 / 3S over Link (VR scene)
 
@@ -150,7 +173,7 @@ MIRAGE runs on the PC. The headset is connected with a Link cable; its left fron
 ### One-time setup
 1. **Headset:** Horizon OS v74 or newer.
 2. **PC:** install the Meta Horizon Link app (v2.1+). Its runtime version (**Settings > About**) must not be older than the Meta SDK in the project (`com.meta.xr.sdk.core` / `com.meta.xr.mrutilitykit` **207.0.1**); with a newer SDK than runtime, OpenXR fails with `Display_Initialize: unknown error`.
-3. In the Link app: **Settings > General**: set Meta Quest Link as the **active OpenXR runtime**. **Settings > Beta**: turn on **Developer Runtime Features** and **Passthrough over Meta Quest Link**. If these toggles are missing, check that the headset is in Developer Mode. Restart Unity afterwards.
+3. In the Link app: **Settings > General**: set Meta Quest Link as the **active OpenXR runtime**. **Settings > Beta**: turn on **Developer Runtime Features** and **Passthrough over Meta Quest Link**. **Settings > Developer**: turn on **Spatial Data over Meta Quest Link** (depth for placing the DR patches over the passthrough). If these toggles are missing, check that the headset is in Developer Mode or look under the other of the two menus. Restart Unity afterwards.
 4. In Unity: let the Package Manager resolve the Meta packages, then run **Meta > Tools > Project Setup Tool** for Windows and apply the fixes (OpenXR with the Meta XR feature; the Oculus Touch and Meta Quest Touch Plus controller profiles are already enabled).
 5. Copy the ONNX files into the project and assign them in `VR.unity` (see [Models](#models)).
 
@@ -171,12 +194,85 @@ MIRAGE runs on the PC. The headset is connected with a Link cable; its left fron
 | Mouse, arrow keys, Enter/Space; Xbox controller (left stick, A, B) | Operate the settings |
 
 ### Headset options
-Below the settings panel:
+Below the settings panel (open the settings with Esc in the Game view, B on the right controller or ☰ on the left one). The box has two columns: resolution, DR patch margin and DR patch fade on the left, view, settings location and eyes on the right. On a small Game view the box shrinks to fit below the settings panel; if it is still too small, the box moves up over the bottom edge of the panel.
 - frame rate and latency of the pipeline;
 - a live thumbnail of the raw camera image with the camera status (`Receiving W×H`);
-- **Around: Passthrough / Black** — what surrounds the DR video. **Black** always works. **Passthrough** shows the headset's own passthrough around it (`OVRPassthroughLayer` underlay). Over Link the Passthrough Camera API may stop delivering images while passthrough is shown (the DR video then turns black); the thumbnail shows whether the camera still delivers images;
+- **View: Black / Passthrough / DR patches**. **Black** shows the DR video on black and always works. **Passthrough** shows the headset's own passthrough around the DR video (`OVRPassthroughLayer` underlay). **DR patches** shows the passthrough everywhere and the DR video where the DR changed the image ([below](#dr-patches-over-passthrough)). Over Link the Passthrough Camera API may stop delivering images while passthrough is shown (the DR video then turns black); the thumbnail shows whether the camera still delivers images;
+- **DR patch margin -/+** and **DR patch fade -/+** for the DR patches view;
 - **Settings: PC screen / Headset** (same as F2);
+- **Eyes: Mono / Stereo**: one camera for both eyes, or one camera per eye ([below](#mono-and-stereo)). Like the resolution, the choice applies the DR settings and restarts the scene;
+- **Splat: Off / On / Move here**: a Gaussian splat scan of a person on the floor in front of you ([below](#gaussian-splat-person));
 - **Resolution** (below).
+
+### DR patches over passthrough
+**View: DR patches** shows the headset's own passthrough everywhere and covers it with the DR video where the DR changed the camera image, plus a margin. Unchanged areas keep the sharpness, frame rate and latency of the headset's passthrough.
+
+How the patches are found (`PassthroughPatchMask` on the projection surface, `PassthroughPatchMask.compute`):
+1. After each published frame, the layers of the output canvas (inpainting, image effects, effect overlays) are composited over the camera frame. A pixel counts as changed where the composite differs from the camera frame by more than the threshold (0.01) in a colour channel. The mask has one texel per frame pixel (`BlockPixels` 1). When margin plus fade exceed 64 texels, the mask uses larger blocks so that the next passes search at most 64 texels.
+2. Each texel gets its Euclidean distance to the nearest changed texel (two separable passes, exact up to the search radius; CPU reference `PatchMaskGeometry`). The mask is 1 up to the margin and falls linearly to 0 over the fade width. A patch therefore follows the outline of the changed pixels at a constant distance. With margin 0 and fade 0 it covers exactly the changed pixels. Margin and fade are angles of the camera's horizontal field of view.
+3. The projection shader multiplies the alpha of the DR video by the mask. Where the alpha is 0, the passthrough underlay is visible.
+
+How the patches are placed (`QuestPassthroughCameraInput`, `VideoProjectionSurface` in camera-ray mode, `CameraRayGeometry`):
+1. MRUK gives the camera pose at the capture time of each frame, in the XR tracking space. MIRAGE converts it to world space with the parent of the XR camera (`TrackingSpace`, found automatically). After the first 90 frames the log compares this pose with the XR camera over 30 frames (`Camera pose vs XR camera: ... cm median`). More than 20 cm means the two use different spaces, and the patches cannot line up.
+2. The image lies on a grid of camera rays (33 x 19 vertices for a 16:9 frame) from MRUK's lens model: focal length, principal point, the sensor crop of the delivered size and MIRAGE's centre crop.
+3. In the Passthrough and DR patches views, each ray is cast against Meta's environment depth (MRUK `EnvironmentRaycastManager`, Depth API) when the frame arrives. Its vertex is placed at the measured distance. Rays without a hit take the distance of the nearest ray with a hit. At depth edges, far vertices next to a near surface take the near distance: an arm keeps its own distance up to its edge, and the stretch to the wall behind it lies outside the arm, in the patch margin if there is one.
+4. Both eyes then see each pixel where the camera saw it. In the synthetic check (`Tests/Validate-Projection.ps1`), points on an arm at 0.45 m appear within 0.004 degrees of the real point for both eyes. On a surface at a fixed 2 m they are 3.8 and 5.4 degrees off.
+
+Over Link, depth needs **Spatial Data over Meta Quest Link** in the Link app (see [Meta Quest 3 / 3S over Link](#meta-quest-3--3s-over-link-vr-scene), step 3). The settings panel shows the state under the camera thumbnail, e.g. `Placement: Depth-aligned: 590/627 rays hit, 1.2 ms`. Without depth (toggle off, Black view, or `AlignToDepth` off) the image lies at the surface's viewing distance (2 m in VR.unity). `GridColumns` (32) and `MaxDepthMeters` (8) on `QuestPassthroughCameraInput` set the grid density and the longest distance.
+
+Settings: **DR patch margin -/+** (0 to 15 degrees, default 0.5) and **DR patch fade -/+** (0 to 10 degrees, default 0.5) in the headset options, in steps of 0.25 and remembered. The threshold (0.01) is on `HeadsetView`. Study logs record the view and these settings (section `headsetView`).
+
+Choosing the margin: a patch shows the camera image of the published frame at its capture pose. During the pipeline latency, a moving person keeps moving in the passthrough. The margin has to cover this movement (angular speed x latency). A person walking across the view at 1 m/s and 2 m distance moves 28.6 degrees per second; at 150 ms latency the margin needs 4.3 degrees. The headset options show the latency. A larger margin hides more motion and shows more camera image around the patch. A margin of 0 to 0.5 degrees keeps a patch at the size of the DR change (e.g. a body part); while it moves, the live passthrough shows at the patch edge for the duration of the latency. Effects that change pixels outside the segmentation, such as the inpainting's `Dilation Pixels` and `Feather Pixels`, are part of the change and stay inside the patch.
+
+Limitations:
+- A person who moves further than the margin during the latency appears twice: live in the passthrough and inpainted in the patch.
+- Colour, exposure and sharpness of the camera image differ from the headset's passthrough, so patch edges can be visible. The fade softens the transition. Apps cannot read the passthrough image, so MIRAGE cannot match the colours.
+- A patch shows the camera image at capture time. A moving arm or person is ahead of its patch by the pipeline latency; only still objects line up exactly. The margin covers the motion.
+- Depth edges are resolved to one grid cell (about 2 degrees with 32 columns); next to an edge a patch can be off by up to the parallax between the two distances. Thin objects (fingers) and objects closer than the depth map reaches can get the distance of what lies behind them.
+- Without depth the patches lie at the viewing distance. Objects at other distances are then off by the parallax between camera and eye, several degrees for an arm.
+- Effects that change pixels by less than the threshold (e.g. blur on uniform areas) leave holes in a patch. The margin closes holes up to twice its size.
+- Images of CPU effects that do not cover the whole output (e.g. labels) are not part of the mask; they are visible inside patches.
+- Over Link the Passthrough Camera API may stop delivering images while passthrough is shown. The view then shows the passthrough without DR. Check the camera thumbnail after switching.
+- Untested in the headset: frame time, the visibility of patch edges, camera images over Link with passthrough on, and the depth placement (environment raycasting over Link, its CPU time per frame and depth noise).
+
+Other Meta passthrough features do not provide this. [Surface-projected passthrough](https://developers.meta.com/horizon/documentation/unity/unity-customize-passthrough-surface-projected-passthrough/) shows passthrough inside app geometry; it cannot erase or move real objects, and Meta marks it as deprecated from SDK v83. MIRAGE places the patches with the [Depth API](https://developers.meta.com/horizon/documentation/unity/unity-depthapi-overview/) through MRUK's environment raycasting; Meta XR SDK v207 supports it over Link with Spatial Data over Meta Quest Link.
+
+### Mono and stereo
+**Mono** (default) uses one front camera (`Camera` on `QuestPassthroughCameraInput`, left by default) and one projection surface that both eyes see. The surface is placed with that camera's pose, lens model and depth. A pixel then lines up for both eyes only where the measured depth is correct. A depth error e for an object at distance d shifts the object by about b·e/d² radians for an eye at distance b from the camera. The left camera sits in front of the left eye, so b is small for the left eye. The right eye is about one interpupillary distance (6.3 cm) away: an arm at 0.5 m with 10 cm depth error is 1.4 degrees off for the right eye. The Quest 3S has no depth sensor; its depth of near objects is coarse, so in mono the patches line up with the left eye and not with the right one.
+
+**Stereo** (**Eyes: Stereo** in the headset options) runs both front cameras. Each eye sees the image of the camera in front of it, placed with that camera's own pose, lens model and depth, as the headset's own passthrough does. Remaining depth errors are then scaled by the small camera to eye distance for both eyes.
+
+How it works:
+1. `QuestPassthroughCameraInput` opens one `PassthroughCameraAccess` per camera. When the left camera delivers an image, it waits up to `StereoWaitSeconds` (30 ms) for the right one. It then stacks both images in one frame (`StereoCompose.compute`, `StereoLayout`): the left camera in the bottom half, the right camera in the top half. `MirageResolution` doubles the image and mask heights, so each eye keeps the profile's size.
+2. The pipeline processes the stacked frame once. Tracking, temporal inpainting and the effects run unchanged.
+3. The projection surface shows the bottom half to the left eye only. A copy of it (`VideoProjectionSurface.CreateEyeCopy`) shows the top half to the right eye only (`_UvRect` and `_Eye` in `FeatheredProjection.shader`, Single Pass Instanced and multiview). Each surface has its own anchor, camera-ray grid and depth rays per frame.
+4. Both surfaces share one patch mask, built once per frame. Its margin stays within each eye's image (`_Bands` in `PassthroughPatchMask.compute`).
+
+Approaches considered:
+
+| Approach | Right eye lines up | Cost | Decision |
+|---|---|---|---|
+| Constant offset of the right image | at one distance only | none | rejected: the parallax depends on the distance of each object |
+| Denser grid or filtered depth (mono) | better, not exact | CPU | rejected as the fix: near depth on Quest 3S stays coarse; still useful in both modes |
+| Warp the left image to the right eye with depth | same depth error as mono | GPU | rejected: no gain over mono, plus holes where the left camera sees nothing |
+| Two pipelines, one per camera | yes | about 2x all model work and memory | rejected: twice the model work of the chosen approach |
+| Side-by-side frame through one pipeline | yes | 1x fixed-size models | rejected: each eye gets half the width in the square model inputs |
+| **Stacked frame through one pipeline** | **yes** | 1x fixed-size models, 2x image and per-person work | **chosen** |
+
+Cost of stereo compared with mono:
+- two camera streams over Link;
+- twice the pixels in the camera copy, masks, effects and output;
+- models with a fixed input size (YOLO 640, Depth Anything) run once per frame on the stacked frame, so each eye gets less of their input: 2/3 of the mono width for 4:3 cameras (Low to High), 1/2 for 1:1 (Ultra). Small or distant persons are detected less reliably;
+- per-person models (SCHP, pose, face) run for each person in both images;
+- two sets of depth rays per frame (the placement status shows the time per camera).
+
+Choose **Mono** on slower PCs or when the frame rate in the headset options drops. The choice is remembered (`MIRAGE.Stereo`); `DefaultStereo` on `MirageResolution` sets the default. Other inputs (webcam, video, CAVE) always run mono.
+
+Stereo limitations:
+- Untested in the headset: whether Link delivers both camera streams at the same time, and the frame rate. If the right camera delivers no image, both eyes see the left camera (mono), the camera status adds `(right camera missing)` and the log explains it.
+- The two cameras are not synchronised by MIRAGE. The right image can be up to one camera frame older than the left one. Each image is placed with its own capture pose, so only moving objects show the difference.
+- Each image is segmented on its own. A person detected in one image and missed in the other is erased for one eye only.
+- With mask blocks larger than one pixel (margin plus fade above 64 pixels), a patch can reach up to one block into the other eye's image at the row where the two images meet, which is the top or bottom edge of the camera view.
 
 ### Resolution profiles
 Choosing a profile applies the DR settings and restarts the scene with the new sizes; the choice is remembered. The default and *Custom* sizes are on the `MirageResolution` component of `Pipeline`.
@@ -191,10 +287,43 @@ Choosing a profile applies the DR settings and restarts the scene with the new s
 The pipeline uses the camera's aspect ratio, so the whole camera view is used. The model inputs (YOLO 640, MI-GAN 512, SCHP 473, pose 640) are fixed by the ONNX exports and do not change. Meta's documentation lists **1280×1280** as the largest Passthrough Camera API image; an unavailable size falls back to the next lower one, so Ultra may receive 1280×1280 and upscale it (the camera status shows the received size). Choose the profile by the frame rate shown. Link compression also limits sharpness; the Link app's render resolution (**Settings > Graphics**) can be raised if the GPU allows.
 
 ### Field of view and limits
-- **The DR video covers one front camera's view, not your whole view.** The Passthrough Camera API gives apps the left or right front colour camera only (Quest 3S: two 4 MP colour cameras; the four tracking cameras are not accessible); the headset's own wrap-around passthrough is not available to apps. Enlarging the projection would only magnify the same image and break the registration with the real world. Full wrap-around DR needs other hardware (e.g. a video see-through headset with full-view camera access such as the Varjo XR-4, or a 360° camera).
-- MIRAGE's latency (several frames) is visible as lag against the headset's passthrough; moving persons near the edge of the DR video can appear twice for a moment.
-- The camera sits a few centimetres from the eyes, so near objects show parallax. The projection's field of view comes from the camera intrinsics and assumes the image covers the full sensor width with a centred principal point.
+- **The DR video covers one front camera's view, not your whole view.** The Passthrough Camera API gives apps the two front colour cameras only (Quest 3S: two 4 MP colour cameras; the four tracking cameras are not accessible; MIRAGE uses one in mono and both in [stereo](#mono-and-stereo)); the headset's own wrap-around passthrough is not available to apps. Enlarging the projection would only magnify the same image and break the registration with the real world. Full wrap-around DR needs other hardware (e.g. a video see-through headset with full-view camera access such as the Varjo XR-4, or a 360° camera).
+- MIRAGE's latency (several frames) is visible as lag against the headset's passthrough; moving persons near the edge of the DR video or of a DR patch can appear twice for a moment (the patch margin reduces this, see [DR patches over passthrough](#dr-patches-over-passthrough)).
+- The camera sits a few centimetres from the eyes. With depth placement each pixel lies where the camera saw it, so near objects line up for both eyes; without depth they show parallax. The projection uses MRUK's lens model (focal length, principal point, sensor crop).
 - Camera images stay on the PC (Meta: images sent to the host over Link do not leave it).
+
+### Gaussian splat person
+A Gaussian splat (3DGS) scan of a person can stand in the room in front of you. The DR effects then process it like a physical person, and physical people in the room are processed at the same time.
+
+Setup:
+1. Put a `.ply` or `.spz` splat file into `MIRAGE Unity/Assets/StreamingAssets/Splats/`. With several files, the first by name is used. `Source` on the `SplatPerson` component (created at runtime on the `QuestPassthroughCameraInput` object) can name another file or folder.
+2. Optional: add per-file settings next to the file as `<file>.mirage.json`:
+   ```json
+   { "frontYawDegrees": 158.1, "importScale": { "x": 1, "y": -1, "z": 1 }, "floorCropMeters": 0.09 }
+   ```
+   - `importScale` (default (1, -1, 1)) converts the y-down axes of most 3DGS captures to Unity's y-up axes without mirroring.
+   - `frontYawDegrees` turns the person about the vertical axis so that their front faces you when placed.
+   - `floorCropMeters` removes the splats lower than this above the scan's lowest splat. Most scans include a disc of the floor the person stood on; without the crop it appears as a rug under the feet and stays visible when the DR erases the person. The feet then stand on the room's floor. 0 keeps all splats.
+3. Unity must run on Direct3D 12, because the splat renderer needs compute features that Direct3D 11 lacks. The project lists Direct3D 12 first for Windows (**Project Settings > Player > Windows > Other Settings > Graphics APIs**). Restart Unity once after pulling this change.
+
+The folder `StreamingAssets/Splats/` is in `.gitignore`. A splat scan identifies the person. Get their consent before scanning and using it, keep it on the local machine, and do not commit or share it.
+
+Use: **Splat: Off / On / Move here** in the [headset options](#headset-options). **On** places the person on the floor 1.5 m in front of you, facing you. The person stays at that spot in the room while you walk around it. **Move here** places it in front of you again. The status line beside the buttons shows the number of splats, the height and the distance, or why the splat is not shown. The choice is remembered (`MIRAGE.Splat`).
+
+How it works (`SplatPerson`, `QuestPassthroughCameraInput`, `StereoCompose.compute`):
+1. The headset never draws the splat. For each camera frame, MIRAGE renders the splat from that camera's capture pose and lens (an off-axis frustum from MRUK's lens model) with [aras-p/UnityGaussianSplatting](https://github.com/aras-p/UnityGaussianSplatting) v2.0.0 (MIT).
+2. The kernel `ComposeSplat` composites the render into the camera image before the pipeline. In stereo, each camera image gets the render from its own camera.
+3. Segmentation, body parts, pose, face, depth and all effects then process the virtual person with the camera's latency and resolution.
+4. The DR patch mask counts the person's pixels as changed, so the DR patches view shows the processed person over the passthrough.
+5. Environment depth does not see the virtual person. Each vertex of the camera's ray grid takes the distance of the nearest splat centre that projects to it (up to 32,768 centres with opacity of at least 0.5, read from the .ply), where the person is nearer than the room. The person's pixels are then projected onto its own surface, so it stays on the floor when you move. A .spz file uses a vertical cylinder around the person (its height and horizontal radius).
+6. When needed, `SplatPlyPrepare` loads a prepared copy from `Splats/.mirage-cache/`. The copy applies the floor crop and sets infinite opacity values to opacity 1. Some exporters write fully opaque splats as +infinity, and the renderer rejects such files ("Invalid or unrepresentable values").
+
+Limitations:
+- The person is drawn over the camera image. A physical person or object between you and the virtual person does not hide it.
+- Lighting and colours are those of the scan, not of the room.
+- The surface is sampled at the ray grid (32 columns by default). Within a grid cell the distance is interpolated, and at the silhouette the near distance extends one vertex outwards. With a .spz file the cylinder places the person's pixels nearer than the body surface, by the gap between cylinder and body (0.31 m at the chest of the validation scan, cylinder radius 0.38 m), and the person moves against the floor when you move.
+- Recentering the headset moves the tracking space and the person with it. Use **Move here** afterwards.
+- Untested in the headset: Direct3D 12 with Link, the Passthrough Camera API and Inference Engine, and the frame time of the splat renders. If the headset or the camera fails under Direct3D 12, move Direct3D 11 to the top of the Graphics APIs list. The splat status then reports that it needs Direct3D 12, and everything else works as before.
 
 ### In-vehicle VR (windshield)
 For the in-vehicle study setup (**MIRAGE > Prepare VR > In-vehicle windshield**): the DR video is only visible through the `Front Glass Placeholder` (stencil):
@@ -261,17 +390,29 @@ MIRAGE uses Unity Inference Engine (`com.unity.ai.inference` 2.6.1, formerly Sen
 
 ## Validation
 
-- **Offline checks** (no Unity needed; PowerShell 7 executes them, Windows PowerShell 5.1 only compiles): shaders, runtime, presets, UI, usability, and the bone-gradient field — see [Tests/README.md](Tests/README.md). `Tests/Validate-BoneDr.ps1` checks the bone DR field (CPU reference of the shader): the example profile, no step above 0.1 DR between neighbouring pixels, constant DR preserved, fade, hidden hips, One Euro filter, tracking, assignment and presets.
-- **In Unity (graphics device needed):** **MIRAGE > Validate > Inpainting GPU smoke tests** and **MIRAGE > Validate > Bone DR GPU and pose model check** (compares the bone field shader with its CPU reference, and the Unity pose graph with onnxruntime on `Assets/Resources/Videos/test.jpg`, a local image with one person that you provide; skipped without it).
+- **Offline checks** (no Unity needed; PowerShell 7 executes them, Windows PowerShell 5.1 only compiles): shaders, runtime, presets, UI, usability, and the bone-gradient field — see [Tests/README.md](Tests/README.md). `Tests/Validate-Projection.ps1` checks the DR patch placement: grid, crop, hole filling, depth edges and a synthetic arm seen by both eyes, and the round margin and fade of the patch mask (also in Unity: **MIRAGE > Validate > DR patch alignment checks (lens model, depth placement)**). `Tests/Validate-BoneDr.ps1` checks the bone DR field (CPU reference of the shader): the example profile, no step above 0.1 DR between neighbouring pixels, constant DR preserved, fade, hidden hips, One Euro filter, tracking, assignment and presets.
+- **In Unity (graphics device needed):** **MIRAGE > Validate > Effect colour round trip** (an effect redraws frame pixels in the frame's colour; batch: `-executeMethod Mirage.Validation.EffectColorValidation.RunBatch`), **MIRAGE > Validate > Inpainting GPU smoke tests** (batch: `Mirage.Validation.InpaintingGpuValidation.RunBatch`) and **MIRAGE > Validate > Bone DR GPU and pose model check** (compares the bone field shader with its CPU reference, and the Unity pose graph with onnxruntime on `Assets/Resources/Videos/test.jpg`, a local image with one person that you provide; skipped without it) and **MIRAGE > Validate > Face DR checks (CPU, GPU field, face runner)** (region layout, field continuity, the face field shader against its CPU reference, and the face runner against onnxruntime on the same image) and **MIRAGE > Validate > DR patch view checks (mask, layers, projection shader)** (the patch mask shader against its CPU reference, the choice of canvas layers, and the alpha of the projection shader with and without the mask) and **MIRAGE > Validate > Splat person checks (placement, rendering, compose, patch mask)** (loads the splat file, renders it from a camera in front of and behind the person, checks the floor contact, height and centre in the image, the composite in mono and stereo, the patch mask, the cylinder depth and the surface depth from the splat centres (inside the person, down to the floor, behind the cylinder at the chest), and writes `front.png`, `back.png` and `composite.png` to `Logs/SplatPersonValidation` for a visual check). `Tests/Validate-Projection.ps1` also checks the splat placement geometry and `SplatPlyPrepare`.
 
 These checks do not replace testing a scene with the real models, recorded videos and the target hardware.
 
 ## Known issues
 
-- **Depth Anything 3 does not load with Inference Engine 2.6.1:** `DepthAnythingRunner` fails while compiling its graph (`NullReferenceException` in `EinsumToMatMulPass`, inside the package). The pipeline then runs without depth: distance ranges and labels have no effect, all other effects work.
-- **Passthrough around the DR video over Link** can stop the camera images (see [Headset options](#headset-options)).
+- **Inference Engine 2.6.1 cannot compile Depth Anything 3 into one graph:** `FunctionalGraph` compilation throws a `NullReferenceException` in `EinsumToMatMulPass` (inside the package). `DepthAnythingRunner` therefore runs the imported model as it is and compiles the pre- and post-processing as two separate graphs. Depth works. **MIRAGE > Validate > Depth Anything GPU check** reports whether the package bug is still present. [Tests/UpstreamRepro/InferenceEngineEinsum](Tests/UpstreamRepro/InferenceEngineEinsum/README.md) reproduces it without a model. It was submitted to Unity on 2026-12-08 (case number pending).
+- **Passthrough and DR patches over Link** can stop the camera images (see [Headset options](#headset-options)).
+- **Direct3D 12** is the first graphics API for Windows, for the [Gaussian splat person](#gaussian-splat-person). The [OpenXR 1.17 documentation](https://docs.unity3d.com/Packages/com.unity.xr.openxr@1.17/manual/index.html) lists DX12 for Oculus PC + Link. MIRAGE has not tested it with Link, the Passthrough Camera API and Inference Engine in the headset.
 - **Ultra** requests 1728×1728, which Meta's documentation does not list (see [Resolution profiles](#resolution-profiles)).
 - The managed test assemblies only execute under PowerShell 7 (`pwsh`); Windows PowerShell 5.1 compiles them.
+
+## Upstream reports
+Bugs found while building this fork were reported or fixed upstream (status on 2026-12-08: all open):
+
+- [judah4/HSV-Color-Picker-Unity#70](https://github.com/judah4/HSV-Color-Picker-Unity/pull/70): fix `ColorPresets` leaking `OnColorsUpdated` subscriptions.
+- [hustvl/Moebius#7](https://github.com/hustvl/Moebius/pull/7): keep latents in the model dtype between DDIM steps.
+- [hustvl/Moebius#8](https://github.com/hustvl/Moebius/pull/8): import the FLA teacher only when flash-linear-attention is installed.
+- [aras-p/UnityGaussianSplatting#231](https://github.com/aras-p/UnityGaussianSplatting/pull/231): accept infinite opacity logits in PLY files (`SplatPlyPrepare` covers this locally).
+- [aras-p/UnityGaussianSplatting#232](https://github.com/aras-p/UnityGaussianSplatting/pull/232): add `GaussianSplatRenderer.RenderSplats` for custom render loops.
+- [oculus-samples/Unity-MRUtilityKitSample#19](https://github.com/oculus-samples/Unity-MRUtilityKitSample/issues/19): MRUK does not connect to OpenXR when the session is not ready at `BeforeSplashScreen` (Editor over Link).
+- Unity Inference Engine 2.6.1, `EinsumToMatMulPass`: see [Known issues](#known-issues).
 
 ## Benchmarks
 Data and instructions are in the `Benchmarks` folder.

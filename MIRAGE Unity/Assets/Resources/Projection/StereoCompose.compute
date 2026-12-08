@@ -1,0 +1,59 @@
+// Stereo frame for QuestPassthroughCameraInput (StereoLayout): the left camera image in the bottom half (rows 0 .. h-1), the right
+// camera image in the top half (rows h .. 2h-1). Each image is centre-cropped to _Crop of its size, as Graphics.Blit with scale
+// _Crop and offset (1 - _Crop) / 2 does for the mono frame. Rows and UVs follow the sampling convention (row y <-> v = (y + 0.5) / 2h),
+// so every consumer that samples the frame by UV sees the left camera at v < 0.5 on every graphics API.
+//  Compose:      the stereo frame.
+//  ComposeSplat: the mono (_Stereo 0, left camera only) or stereo frame with the splat person (SplatPerson) composited into each
+//                camera image from that camera's view (_LeftSplat, _RightSplat: premultiplied sRGB colour and coverage in alpha, as
+//                GaussianComposite.shader of the splat renderer reads them), and the coverage per frame pixel in _Coverage.
+#pragma kernel Compose
+#pragma kernel ComposeSplat
+
+Texture2D<float4> _Left;
+Texture2D<float4> _Right;
+Texture2D<float4> _LeftSplat;
+Texture2D<float4> _RightSplat;
+SamplerState sampler_linear_clamp;
+float2 _Crop;      // kept part of each camera image (x, y), 1 = full
+uint2 _EyeSize;    // size of one eye's image in the frame
+uint _Stereo;      // ComposeSplat: 1 = stereo frame, 0 = mono frame (left camera)
+RWTexture2D<float4> _Output;
+RWTexture2D<float> _Coverage;
+
+float3 SrgbToLinear(float3 c)
+{
+    return lerp(pow((c + 0.055) / 1.055, 2.4), c / 12.92, step(c, 0.04045));
+}
+
+// Camera colour (linear) and the frame pixel's UV within its eye's image
+float3 CameraColor(uint2 id, bool right, out float2 uv)
+{
+    uint row = right ? id.y - _EyeSize.y : id.y;
+    uv = (float2(id.x, row) + 0.5) / float2(_EyeSize);
+    float2 source = (1.0 - _Crop) * 0.5 + uv * _Crop;
+    return right ? _Right.SampleLevel(sampler_linear_clamp, source, 0).rgb : _Left.SampleLevel(sampler_linear_clamp, source, 0).rgb;
+}
+
+[numthreads(8, 8, 1)]
+void Compose(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _EyeSize.x || id.y >= 2 * _EyeSize.y) return;
+    float2 uv;
+    float3 color = CameraColor(id.xy, id.y >= _EyeSize.y, uv);
+    _Output[id.xy] = float4(color, 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void ComposeSplat(uint3 id : SV_DispatchThreadID)
+{
+    uint rows = _Stereo != 0 ? 2 * _EyeSize.y : _EyeSize.y;
+    if (id.x >= _EyeSize.x || id.y >= rows) return;
+    bool right = _Stereo != 0 && id.y >= _EyeSize.y;
+    float2 uv;
+    float3 color = CameraColor(id.xy, right, uv);
+    float4 splat = right ? _RightSplat.SampleLevel(sampler_linear_clamp, uv, 0) : _LeftSplat.SampleLevel(sampler_linear_clamp, uv, 0);
+    float alpha = saturate(splat.a);
+    if (alpha > 0.0) color = lerp(color, SrgbToLinear(saturate(splat.rgb / splat.a)), alpha);
+    _Output[id.xy] = float4(color, 1.0);
+    _Coverage[id.xy] = alpha;
+}

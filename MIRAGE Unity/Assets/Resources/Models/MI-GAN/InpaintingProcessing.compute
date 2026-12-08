@@ -64,6 +64,7 @@ void FeatherVertical(uint3 id : SV_DispatchThreadID)
 
 Texture2D<float4> Frame;
 Texture2D<float> AlphaMask;
+Texture2D<float> HoleMask; // PrepareCrop: what the model fills (InpaintingMaskBuilder.HoleMask); AlphaMask is where the fill is shown
 Texture2D<float4> CropResult;
 RWTexture2D<float4> Overlay;
 RWStructuredBuffer<float> ImageTensor;
@@ -97,7 +98,7 @@ void PrepareCrop(uint3 id : SV_DispatchThreadID)
     // sampling and compositing in a Linear Unity project use linear light.
     if (InputIsLinear != 0) rgb = LinearToSRGB(rgb);
     bool inside = all(uv >= 0) && all(uv <= 1);
-    float alpha = inside ? AlphaMask.SampleLevel(sampler_linear_clamp, uv, 0) : 0;
+    float alpha = inside ? HoleMask.SampleLevel(sampler_linear_clamp, uv, 0) : 0;
     uint index = id.y * ModelWidth + id.x;
     uint plane = ModelWidth * ModelHeight;
     ImageTensor[index] = rgb.r;

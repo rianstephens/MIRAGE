@@ -95,6 +95,8 @@ public class PostProcessor : MonoBehaviour, IEffectHandler
         // Set up the compute shader on an isolated runtime instance so multiple viewpoints do not collide
         kernelHandle = activeShader.FindKernel("CSMain");
         activeShader.SetTexture(kernelHandle, "Result", Output);
+        // Frame colours written to an sRGB overlay must be encoded (SegmentationCommon.hlsl, OutputColor)
+        activeShader.SetInt("_OutputIsSrgb", Output != null && Output.sRGB ? 1 : 0);
         activeShader.SetInt("width", outputWidth);
         activeShader.SetInt("height", outputHeight);
         InitializeDistancePasses(activeShader, outputWidth, outputHeight);

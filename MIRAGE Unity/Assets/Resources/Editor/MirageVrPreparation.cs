@@ -30,7 +30,7 @@ public static class MirageVrPreparation
 
     private enum Mode { Headset, Windshield }
 
-    // Black or passthrough around the DR video is switched at runtime in the headset (HeadsetView, settings panel)
+    // Black, passthrough around the DR video or DR patches over passthrough are switched at runtime in the headset (HeadsetView, settings panel)
     [MenuItem("MIRAGE/Prepare VR/Quest headset")]
     private static void Headset() => Run(Mode.Headset, true);
 
@@ -155,9 +155,9 @@ public static class MirageVrPreparation
         if (view != null)
         {
             view.enabled = headset;
-            view.PassthroughAround = false;
+            view.Mode = HeadsetViewMode.Black;
             Changed(view);
-            log.Add(headset ? "Around the DR video: black by default, switchable to passthrough in the settings panel" : "HeadsetView off");
+            log.Add(headset ? "Headset view: DR video on black by default; passthrough around it or DR patches over passthrough are chosen in the settings panel" : "HeadsetView off");
         }
 
         // Resolution profiles (Low/Medium/High/Ultra) for the headset camera chain, switchable in the settings panel

@@ -23,9 +23,11 @@ namespace Mirage.Validation
             try
             {
                 ValidateSelectionAndMask();
+                ValidateHoleAndDisplay(true);
+                ValidateHoleAndDisplay(false);
                 ValidateCropAndComposite();
                 ValidateMotionAndRejection();
-                Debug.Log("PASS: inpainting GPU selection, bounds/orientation, morphology, crop NCHW/sRGB, straight alpha, translated history, and disocclusion/scene-cut rejection.");
+                Debug.Log("PASS: inpainting GPU selection, bounds/orientation, morphology, whole-person hole with part/bone-field display, crop NCHW/sRGB, straight alpha, translated history, and disocclusion/scene-cut rejection.");
             }
             finally
             {
@@ -38,6 +40,15 @@ namespace Mirage.Validation
                 }
                 objects.Clear();
             }
+        }
+
+        /// <summary>Unity -batchmode -projectPath ... -executeMethod Mirage.Validation.InpaintingGpuValidation.RunBatch -logFile ...</summary>
+        public static void RunBatch()
+        {
+            int code = 0;
+            try { Run(); }
+            catch (Exception exception) { Debug.LogError("FAIL inpainting GPU: " + exception); code = 1; }
+            EditorApplication.Exit(code);
         }
 
         private static void ValidateSelectionAndMask()
@@ -80,18 +91,8 @@ namespace Mirage.Validation
             var instanceBuffer = Buffer(instances.Length, 2 * sizeof(int), instances);
             var bounds = Buffer(capacity * 5, sizeof(uint));
             var raw = Texture(width, height, RenderTextureFormat.RFloat);
-            int init = maskShader.FindKernel("InitBounds"), create = maskShader.FindKernel("CreateMask");
-            maskShader.SetInt("MaskWidth", width);
-            maskShader.SetInt("MaskHeight", height);
-            maskShader.SetInt("MaxObjects", capacity);
-            maskShader.SetInt("NumObjects", capacity);
-            maskShader.SetBuffer(init, "ObjectBounds", bounds);
-            maskShader.Dispatch(init, 1, 1, 1);
-            maskShader.SetBuffer(create, "ObjectBounds", bounds);
-            maskShader.SetBuffer(create, "ValidObjects", valid);
-            maskShader.SetBuffer(create, "YOLOMaskBuffer", instanceBuffer);
-            maskShader.SetTexture(create, "RawMask", raw);
-            maskShader.Dispatch(create, 2, 1, 1);
+            var rawHole = Texture(width, height, RenderTextureFormat.RFloat);
+            DispatchMask(maskShader, width, height, capacity, instanceBuffer, valid, settings, depths, bounds, raw, rawHole, null);
             var records = new uint[capacity * 5];
             bounds.GetData(records);
             Require(records[0] == 2 && records[1] == 4 && records[2] == 4 && records[3] == 6 && records[4] == 9,
@@ -101,6 +102,9 @@ namespace Mirage.Validation
             Near(rawPixels[5 * width + 3].r, 1, "Selected mask pixel");
             Near(rawPixels[2 * width + 3].r, 0, "Mask vertical orientation");
             Near(rawPixels[7 * width].r, 0, "Invalid object ID");
+            var holePixels = Read(rawHole);
+            for (int i = 0; i < holePixels.Length; i++)
+                Near(holePixels[i].r, rawPixels[i].r, "Without body parts or a field the hole equals the shown mask");
 
             var scratch = Texture(width, height, RenderTextureFormat.RFloat);
             var dilated = Texture(width, height, RenderTextureFormat.RFloat);
@@ -113,6 +117,95 @@ namespace Mirage.Validation
             Near(pixels[5 * width + 3].r, 1, "Feathering revealed the original silhouette");
             Require(pixels[5 * width].r > 0 && pixels[5 * width].r < 1, "Expanded boundary was not feathered.");
             Near(pixels[15].r, 0, "Mask morphology leaked into unrelated pixels");
+        }
+
+        /// <summary>
+        /// Hole and shown mask (CreateMask.compute): object 0 is a person whose part 3 is selected and part 4 is not, object 1 another
+        /// person with only part 4, object 2 a person selected as a whole whose bone/face field has opacity DR only on its left half.
+        /// The hole covers all of persons 0 and 2 (the model sees only background around them); the fill is shown on the selected part
+        /// and, with the field, only where the field has DR.
+        /// </summary>
+        private static void ValidateHoleAndDisplay(bool useField)
+        {
+            const int width = 16, height = 8, capacity = 4;
+            var maskShader = Shader("Models/MI-GAN/CreateMask");
+            var instances = new Vector2Int[width * height];
+            var field = new Vector4[width * height];
+            for (int i = 0; i < instances.Length; i++) instances[i] = new Vector2Int(-1, -1);
+            for (int y = 1; y <= 3; y++)
+            {
+                for (int x = 1; x <= 3; x++) instances[y * width + x] = new Vector2Int(0, 3000);
+                for (int x = 4; x <= 5; x++) instances[y * width + x] = new Vector2Int(0, 4000);
+                for (int x = 7; x <= 8; x++) instances[y * width + x] = new Vector2Int(1, 4000);
+                for (int x = 10; x <= 13; x++)
+                {
+                    instances[y * width + x] = new Vector2Int(2, 0);
+                    field[y * width + x] = new Vector4(x <= 11 ? 0.5f : 0f, 0, 0, 1);
+                }
+            }
+            var instanceBuffer = Buffer(instances.Length, 2 * sizeof(int), instances);
+            var valid = Buffer(capacity, sizeof(uint), new uint[] { 0, 0, 1, 0 });
+            var settings = Buffer(1, sizeof(int) + 2 * sizeof(float), new[] { new InpaintingSettingStruct(3000, 0, 100) });
+            var depths = Buffer(capacity, sizeof(float), new[] { 1f, 1f, 1f, 1f });
+            var fieldBuffer = Buffer(field.Length, 4 * sizeof(float), field);
+            var bounds = Buffer(capacity * 5, sizeof(uint));
+            var raw = Texture(width, height, RenderTextureFormat.RFloat);
+            var rawHole = Texture(width, height, RenderTextureFormat.RFloat);
+            DispatchMask(maskShader, width, height, capacity, instanceBuffer, valid, settings, depths, bounds, raw, rawHole,
+                useField ? fieldBuffer : null);
+            var shown = Read(raw);
+            var hole = Read(rawHole);
+            string mode = useField ? " (with field)" : " (without field)";
+            const int row = 5; // instance row 2 in bottom-left texture rows
+            for (int x = 0; x < width; x++)
+            {
+                bool expectedHole = (x >= 1 && x <= 5) || (x >= 10 && x <= 13);
+                bool expectedShown = (x >= 1 && x <= 3) || (x >= 10 && x <= (useField ? 11 : 13));
+                Near(hole[row * width + x].r, expectedHole ? 1 : 0, $"Hole at x {x}{mode}");
+                Near(shown[row * width + x].r, expectedShown ? 1 : 0, $"Shown fill at x {x}{mode}");
+            }
+            var records = new uint[capacity * 5];
+            bounds.GetData(records);
+            Require(records[0] == 1 && records[2] == 5 && records[4] == 15, "Bounds of a person with a selected part must enclose the whole person" + mode);
+            Require(records[9] == 0, "A person without a selected part contributed hole bounds" + mode);
+            Require(records[10] == 10 && records[12] == 13, "Bounds of a field-selected person must enclose the whole person" + mode);
+        }
+
+        private static void DispatchMask(ComputeShader maskShader, int width, int height, int capacity, ComputeBuffer instances,
+            ComputeBuffer valid, ComputeBuffer settings, ComputeBuffer depths, ComputeBuffer bounds, RenderTexture raw,
+            RenderTexture rawHole, ComputeBuffer field)
+        {
+            var holeObjects = Buffer(capacity, sizeof(uint));
+            var dummyField = Buffer(1, 4 * sizeof(float));
+            int init = maskShader.FindKernel("InitBounds"), mark = maskShader.FindKernel("MarkHoleObjects"),
+                create = maskShader.FindKernel("CreateMask");
+            maskShader.SetInt("MaskWidth", width);
+            maskShader.SetInt("MaskHeight", height);
+            maskShader.SetInt("MaxObjects", capacity);
+            maskShader.SetInt("NumObjects", capacity);
+            maskShader.SetInt("NumSelectedClasses", (int)settings.count);
+            maskShader.SetInt("UseDepthFilter", 0);
+            maskShader.SetInt("UseDisplayField", field != null ? 1 : 0);
+            maskShader.SetInt("PersonClass", 0);
+            maskShader.SetFloat("DisplayFieldThreshold", InpaintingMaskBuilder.DisplayFieldThreshold);
+            maskShader.SetBuffer(init, "ObjectBounds", bounds);
+            maskShader.SetBuffer(init, "HoleObjects", holeObjects);
+            maskShader.Dispatch(init, 1, 1, 1);
+            foreach (int kernel in new[] { mark, create })
+            {
+                maskShader.SetBuffer(kernel, "YOLOMaskBuffer", instances);
+                maskShader.SetBuffer(kernel, "SelectedClasses", settings);
+                maskShader.SetBuffer(kernel, "DepthBuffer", depths);
+                maskShader.SetBuffer(kernel, "HoleObjects", holeObjects);
+            }
+            int groupsX = Mathf.CeilToInt(width / 8f), groupsY = Mathf.CeilToInt(height / 8f);
+            maskShader.Dispatch(mark, groupsX, groupsY, 1);
+            maskShader.SetBuffer(create, "ObjectBounds", bounds);
+            maskShader.SetBuffer(create, "ValidObjects", valid);
+            maskShader.SetBuffer(create, "DisplayField", field ?? dummyField);
+            maskShader.SetTexture(create, "RawMask", raw);
+            maskShader.SetTexture(create, "RawHole", rawHole);
+            maskShader.Dispatch(create, groupsX, groupsY, 1);
         }
 
         private static void ValidateCropAndComposite()
@@ -129,7 +222,7 @@ namespace Mirage.Validation
             shader.SetInt("InputIsLinear", 1);
             shader.SetVector("CropRect", new Vector4(0, 0, 0.5f, 1));
             shader.SetTexture(prepare, "Frame", frame);
-            shader.SetTexture(prepare, "AlphaMask", alpha);
+            shader.SetTexture(prepare, "HoleMask", alpha);
             shader.SetBuffer(prepare, "ImageTensor", imageTensor);
             shader.SetBuffer(prepare, "HoleTensor", holeTensor);
             shader.Dispatch(prepare, 1, 1, 1);

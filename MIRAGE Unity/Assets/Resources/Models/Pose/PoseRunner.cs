@@ -23,8 +23,9 @@ using UnityEngine.Rendering;
 /// 3. Poses are tracked over frames and their keypoints smoothed with a One Euro filter (<see cref="PoseTracker"/>).
 /// 4. Each tracked pose is assigned to a person instance of the segmentation by bounding box IoU.
 /// 5. <c>BoneDrField.compute</c> evaluates the DR of every pixel of these persons (<see cref="FieldBuffer"/>).
+/// 6. The optional face stage (<see cref="FaceRunner"/>) adds the face-gradient DR of these persons to the same field.
 /// The Opacity, Gaussian blur and Outline effects read the field (SegmentationCommon.hlsl) and combine it with the DR of their class
-/// settings (the stronger DR wins), so bone gradients and body region DR can be used at the same time.
+/// settings (the stronger DR wins), so bone gradients, face gradients and body region DR can be used at the same time.
 /// </summary>
 public class PoseRunner : ModelRunner
 {
@@ -85,6 +86,10 @@ public class PoseRunner : ModelRunner
     public long FieldFrameId { get; private set; } = -1;
     public int LastDetections { get; private set; }
     public int LastPersons { get; private set; }
+    /// <summary>Persons followed over frames (after the last <see cref="BuildField"/>), keypoints in pixels of the field</summary>
+    public IReadOnlyList<PoseTrack> Tracks => tracker.Tracks;
+    /// <summary>Size of the image content in pixels of the field in the last <see cref="BuildField"/> (0 before the first)</summary>
+    public Vector2 FieldContentSize { get; private set; }
 
     /// <summary>
     /// Poses decoded from the last inference, in UV of the image (0-1, top-left origin), until <see cref="BuildField"/> consumes them.
@@ -125,6 +130,8 @@ public class PoseRunner : ModelRunner
     private Vector4[] boneData;
     private Vector4[] slotParams;
     private int[] objectSlots, objectToTrack;
+    private readonly PoseTrack[] slotTracks = new PoseTrack[MaxPersonsLimit];
+    private FaceRunner face;
 #endregion
 
 #region Bone DR settings
@@ -170,7 +177,15 @@ public class PoseRunner : ModelRunner
     public void ResetTracking()
     {
         tracker.Reset();
+        if (face != null) face.ResetTracking();
         FieldFrameId = -1;
+    }
+
+    /// <summary>Registers the optional face stage that adds the face-gradient DR of the tracked persons to the field</summary>
+    public void AttachFace(FaceRunner runner)
+    {
+        face = runner;
+        if (runner != null) runner.AttachPose(this);
     }
 #endregion
 
@@ -394,6 +409,7 @@ public class PoseRunner : ModelRunner
 
         // Poses in pixels of the segmentation output, the space of its bounding boxes
         var content = segmentation.OutputContentSize;
+        FieldContentSize = content;
         if (OutputFrameId >= 0 && OutputFrameId == segmentation.OutputFrameId)
         {
             foreach (var d in detections)
@@ -417,6 +433,7 @@ public class PoseRunner : ModelRunner
 
         int count = Mathf.Min(segmentation.NumObjDetected, objectSlots.Length);
         Array.Fill(objectSlots, -1);
+        Array.Clear(slotTracks, 0, slotTracks.Length);
         int slot = 0;
         if (segmentation.RequireCpuMetadataReadback && count > 0 && tracker.Tracks.Count > 0)
         {
@@ -430,6 +447,7 @@ public class PoseRunner : ModelRunner
                 PackPerson(slot, track);
                 float height = Mathf.Max(1f, track.Y2 - track.Y1);
                 slotParams[slot] = new Vector4(Mathf.Max(1f, BoundarySoftness * height), track.Presence, Fade, 0f);
+                slotTracks[slot] = track;
                 objectSlots[i] = slot++;
             }
         }
@@ -448,6 +466,9 @@ public class PoseRunner : ModelRunner
         shader.SetBuffer(fieldKernel, "BoneValues", boneValuesBuffer);
         shader.SetBuffer(fieldKernel, "Field", FieldBuffer);
         shader.Dispatch(fieldKernel, Mathf.CeilToInt(OutputWidth / 8f), Mathf.CeilToInt(OutputHeight / 8f), 1);
+        // Faces of the same persons on top (the stronger DR wins per channel)
+        if (face != null && face.IsActiveStage)
+            face.BuildField(segmentation.OutputBuffer, objectSlotBuffer, count, slotTracks, slot, FieldBuffer, content, segmentation.OutputFrameId);
         FieldFrameId = segmentation.OutputFrameId;
     }
 

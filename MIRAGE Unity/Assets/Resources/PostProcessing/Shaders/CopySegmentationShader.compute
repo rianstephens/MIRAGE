@@ -43,7 +43,8 @@ void CSMain (uint3 id : SV_DispatchThreadID)
     if (IsClassSelected(classIndex, depth))
     {
         // Just copy the pixel from input to output
-        OutputTexture[inputCoord] = InputTexture[inputCoord];
+        float4 color = InputTexture[inputCoord];
+        OutputTexture[inputCoord] = float4(OutputColor(color.rgb), color.a);
     }
     else
     {

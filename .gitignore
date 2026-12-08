@@ -8,3 +8,7 @@ MIRAGE Unity/Assets/Resources/Videos.meta
 # Meta Immersive Debugger Dev Agent: local server address and an access token
 MIRAGE Unity/Assets/Resources/DevAgentSettings.asset
 MIRAGE Unity/Assets/Resources/DevAgentSettings.asset.meta
+
+# Gaussian splat scans of people are personal data: kept local, never committed (README, Gaussian splat person)
+MIRAGE Unity/Assets/StreamingAssets/Splats/
+MIRAGE Unity/Assets/StreamingAssets/Splats.meta

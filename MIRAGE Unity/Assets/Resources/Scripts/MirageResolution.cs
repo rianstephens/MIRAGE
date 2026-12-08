@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -8,18 +9,23 @@ public enum MirageResolutionProfile { Low, Medium, High, Ultra, Custom }
 /// <summary>
 /// Resolution profile of the whole image chain, so MIRAGE can trade sharpness for speed on the computer it runs on:
 ///  - Camera: resolution requested from the headset camera (Quest Passthrough Camera API)
-///  - Image: resolution the pipeline processes and displays (camera input, image effects, output texture)
+///  - Image: resolution the pipeline processes and displays (camera input, image effects; the output texture holds it at the
+///    aspect ratio of the output canvas, see <see cref="ReplaceOutputTexture"/>)
 ///  - Mask: resolution of the segmentation, body part, bone and depth maps (sharpness of DR edges; the most GPU-costly part)
 /// The model input sizes (YOLO, depth, MI-GAN, SCHP, pose) do not change: they are fixed by the ONNX exports or the scene.
 /// The image has the aspect ratio of the camera, so the whole camera view is used (no crop).
 ///
+/// Stereo (<see cref="RequestStereo"/>, Mono/Stereo in the headset options): both Quest cameras run and their images are stacked in
+/// one frame (<see cref="StereoLayout"/>), so the image and mask heights are doubled; each eye keeps the profile's size.
+///
 /// Applied in Awake before any model prepares its buffers (execution order -10000), so a change needs a scene (re)load:
-/// <see cref="Request"/> stores the choice and reloads the scene. The last choice is remembered (PlayerPrefs).
+/// <see cref="Request"/> and <see cref="RequestStereo"/> store the choice and reload the scene. The last choice is remembered (PlayerPrefs).
 /// </summary>
 [DefaultExecutionOrder(-10000)]
 public class MirageResolution : MonoBehaviour
 {
     public const string PreferenceKey = "MIRAGE.ResolutionProfile";
+    public const string StereoKey = "MIRAGE.Stereo";
 
     [Serializable]
     public struct Spec
@@ -33,8 +39,12 @@ public class MirageResolution : MonoBehaviour
              "High: sharper DR edges, Ultra: 1728x1728 camera and fine masks for top GPUs (Quest Horizon OS v209+ for 1728x1728).")]
     public MirageResolutionProfile Profile = MirageResolutionProfile.Medium;
 
-    [Tooltip("Use the profile last chosen in the headset UI")]
+    [Tooltip("Use the profile and the Mono/Stereo choice last made in the headset UI")]
     public bool RememberChoice = true;
+
+    [Tooltip("Stereo when no choice was saved: both Quest cameras, one per eye (twice the image and per-person work). Needs a " +
+             "QuestPassthroughCameraInput in the scene; other inputs always run mono.")]
+    public bool DefaultStereo;
 
     [Tooltip("Used by the Custom profile")]
     public Spec Custom = new Spec
@@ -44,6 +54,10 @@ public class MirageResolution : MonoBehaviour
 
     public static MirageResolution Active { get; private set; }
     public Spec Current { get; private set; }
+    /// <summary>Both headset cameras run, one per eye, stacked in one frame (<see cref="StereoLayout"/>)</summary>
+    public bool Stereo { get; private set; }
+    /// <summary>The scene has an enabled Quest camera input, which stereo needs</summary>
+    public bool HasQuestCamera { get; private set; }
 
     private RenderTexture output;
 
@@ -67,6 +81,14 @@ public class MirageResolution : MonoBehaviour
         }
     }
 
+    /// <summary>Sizes for both eyes stacked in one frame: the camera size per camera, image and mask twice as high</summary>
+    public static Spec StereoSpec(Spec spec) => new Spec
+    {
+        Camera = spec.Camera,
+        Image = new Vector2Int(spec.Image.x, StereoLayout.FrameHeight(spec.Image.y, true)),
+        Mask = new Vector2Int(spec.Mask.x, StereoLayout.FrameHeight(spec.Mask.y, true))
+    };
+
     public static string Describe(Spec spec) =>
         $"camera {spec.Camera.x}x{spec.Camera.y}, image {spec.Image.x}x{spec.Image.y}, mask {spec.Mask.x}x{spec.Mask.y}";
 
@@ -75,9 +97,13 @@ public class MirageResolution : MonoBehaviour
         if (!enabled) return; // Awake also runs for a disabled component; disabled = keep the sizes set in the scene
         Active = this;
         if (RememberChoice && Enum.TryParse(PlayerPrefs.GetString(PreferenceKey, ""), out MirageResolutionProfile saved)) Profile = saved;
-        Current = Get(Profile);
+        HasQuestCamera = FindObjectsByType<QuestPassthroughCameraInput>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Any(q => q.enabled);
+        bool wanted = RememberChoice && PlayerPrefs.HasKey(StereoKey) ? PlayerPrefs.GetInt(StereoKey) == 1 : DefaultStereo;
+        Stereo = wanted && HasQuestCamera;
+        Current = Stereo ? StereoSpec(Get(Profile)) : Get(Profile);
         Apply(Current);
-        Debug.Log("[MIRAGE RESOLUTION] " + Profile + ": " + Describe(Current), this);
+        Debug.Log("[MIRAGE RESOLUTION] " + Profile + (Stereo ? " stereo" : "") + ": " + Describe(Current) +
+                  (wanted && !HasQuestCamera ? " (stereo needs a QuestPassthroughCameraInput; mono)" : ""), this);
     }
 
     private void Apply(Spec spec)
@@ -116,18 +142,21 @@ public class MirageResolution : MonoBehaviour
         ReplaceOutputTexture(spec.Image);
     }
 
-    /// <summary>The projected output texture gets the image resolution (a runtime copy; the asset is not changed)</summary>
-    private void ReplaceOutputTexture(Vector2Int size)
+    /// <summary>
+    /// The projected output texture gets the image resolution (a runtime copy; the asset is not changed).
+    /// It keeps the aspect ratio of the asset: the output canvas (Output prefab) is laid out for that aspect with a fixed-size
+    /// container, so a texture with the camera aspect showed the image in only part of it (bottom 75% for 4:3, 56% for 1:1).
+    /// The projection surface maps the whole texture onto the camera field of view and aspect, so the image is shown undistorted.
+    /// </summary>
+    private void ReplaceOutputTexture(Vector2Int imageSize)
     {
         foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
             var asset = surface.RenderTexture;
-            if (asset == null || (asset.width == size.x && asset.height == size.y)) continue;
-            if (output == null)
-            {
-                output = new RenderTexture(size.x, size.y, asset.depth, asset.format) { name = "MIRAGE output " + size.x + "x" + size.y, filterMode = asset.filterMode };
-                output.Create();
-            }
+            if (asset == null) continue;
+            var size = OutputSize(imageSize, asset.width / (float)asset.height);
+            if (asset.width == size.x && asset.height == size.y) continue;
+            if (output == null) output = CreateOutputTexture(size, asset);
             foreach (var camera in FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                 if (camera.targetTexture == asset) camera.targetTexture = output;
             foreach (var image in FindObjectsByType<RawImage>(FindObjectsInactive.Include, FindObjectsSortMode.None))
@@ -136,11 +165,51 @@ public class MirageResolution : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Output texture with mipmaps and trilinear filtering. The texture can hold more texels per degree than the eye buffer
+    /// (e.g. Ultra is stretched to 3072 px wide); bilinear sampling without mipmaps then skips texels and fine detail shimmers
+    /// with head motion. The mipmaps are regenerated after each render of the output camera.
+    /// </summary>
+    public static RenderTexture CreateOutputTexture(Vector2Int size, RenderTexture asset)
+    {
+        var texture = new RenderTexture(size.x, size.y, asset.depth, asset.format)
+        {
+            name = "MIRAGE output " + size.x + "x" + size.y,
+            useMipMap = true,
+            autoGenerateMips = true,
+            filterMode = FilterMode.Trilinear
+        };
+        texture.Create();
+        return texture;
+    }
+
+    /// <summary>Smallest size with the given aspect ratio that holds the image in both axes, so no image detail is lost</summary>
+    public static Vector2Int OutputSize(Vector2Int image, float aspect)
+    {
+        if (image.x <= 0 || image.y <= 0 || !(aspect > 0f)) return image;
+        return image.x / (float)image.y < aspect
+            ? new Vector2Int(Mathf.RoundToInt(image.y * aspect), image.y)
+            : new Vector2Int(image.x, Mathf.RoundToInt(image.x / aspect));
+    }
+
     /// <summary>Stores the profile and reloads the scene so every model starts with the new sizes</summary>
     public static void Request(MirageResolutionProfile profile)
     {
         PlayerPrefs.SetString(PreferenceKey, profile.ToString());
         PlayerPrefs.Save();
+        ReloadScene();
+    }
+
+    /// <summary>Stores the Mono/Stereo choice and reloads the scene, so cameras and models start with the matching sizes</summary>
+    public static void RequestStereo(bool stereo)
+    {
+        PlayerPrefs.SetInt(StereoKey, stereo ? 1 : 0);
+        PlayerPrefs.Save();
+        ReloadScene();
+    }
+
+    private static void ReloadScene()
+    {
         var scene = SceneManager.GetActiveScene();
 #if UNITY_EDITOR
         UnityEditor.SceneManagement.EditorSceneManager.LoadSceneInPlayMode(scene.path, new LoadSceneParameters(LoadSceneMode.Single));

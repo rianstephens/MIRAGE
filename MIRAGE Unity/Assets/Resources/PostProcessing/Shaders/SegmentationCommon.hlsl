@@ -15,6 +15,19 @@ int _UseDepthFilter;
 int _DepthObjectCapacity;
 StructuredBuffer<float> objectDepths;
 
+// Colour written to the effect overlay. The overlays (Pipeline.CreateTexture) are sRGB render textures. Reading a texture in a compute
+// shader returns linear colour (hardware sRGB decode), but a random-write store keeps the value as given, and every later read (UI,
+// headset, patch mask) decodes it again. A frame colour stored without encoding is therefore decoded twice and shows darker
+// (linear 0.216 became 0.038 on Direct3D 12). PostProcessor sets _OutputIsSrgb from the overlay's sRGB flag.
+int _OutputIsSrgb;
+
+float3 OutputColor(float3 linearColor)
+{
+    [branch] if (_OutputIsSrgb == 0) return linearColor;
+    float3 c = saturate(linearColor);
+    return lerp(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, step(c, 0.0031308));
+}
+
 float ReadObjectDepth(int objectId)
 {
     float value = -1.0;

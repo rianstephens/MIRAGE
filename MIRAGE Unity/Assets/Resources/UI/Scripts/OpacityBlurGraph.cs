@@ -112,7 +112,10 @@ public class OpacityBlurGraph : MonoBehaviour, IPointerDownHandler, IDragHandler
         {
             var dr = Target;
             if (dr == null) return;
+            int before = dr.OutlinePx;
             dr.SetOutline(value);
+            // Unchanged value (e.g. the editor-only slider rebuild re-sends it): nothing to apply, so a selection is never overwritten
+            if (dr.OutlinePx == before) return;
             changed?.Invoke();
             Refresh();
         });

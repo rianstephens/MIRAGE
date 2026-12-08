@@ -7,6 +7,8 @@
 //
 // Bone-gradient DR: while the bones use opacity, whole persons are inpainted, so EVERY person pixel is drawn here, with the opacity
 // 1 - bone opacity DR (1 where the bones have no DR). Combined with a class setting the lower opacity (= stronger DR) wins.
+// A redrawn pixel keeps the frame's colour (OutputColor), and the fill is shown only where the field has DR
+// (InpaintingRunner.PersonOnlyForFieldOpacity), so pixels without DR equal the frame and stay outside the headset's DR patches.
 //
 // The Pipeline runs this effect after the other image effects: a pixel already drawn by e.g. the Gaussian blur keeps its blurred
 // colour and gets this opacity, so blur and opacity on the same region combine instead of the blur hiding the opacity.
@@ -57,5 +59,5 @@ void CSMain (uint3 id : SV_DispatchThreadID)
     float4 existingColor = Result[inputCoord];
     Result[inputCoord] = existingColor.a > 0
         ? float4(existingColor.rgb, existingColor.a * opacity)
-        : float4(InputTexture[inputCoord].rgb, opacity);
+        : float4(OutputColor(InputTexture[inputCoord].rgb), opacity);
 }
