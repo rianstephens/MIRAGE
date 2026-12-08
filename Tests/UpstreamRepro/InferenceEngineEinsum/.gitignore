@@ -1,0 +1,11 @@
+# Keep only the repro sources; Unity generates everything else when the project is opened
+/*
+!/.gitignore
+!/README.md
+!/Assets/
+!/Packages/
+/Packages/*
+!/Packages/manifest.json
+!/ProjectSettings/
+/ProjectSettings/*
+!/ProjectSettings/ProjectVersion.txt

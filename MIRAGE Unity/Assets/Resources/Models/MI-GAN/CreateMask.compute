@@ -1,12 +1,25 @@
 #pragma kernel InitBounds
+#pragma kernel MarkHoleObjects
 #pragma kernel CreateMask
 
 // YOLO's instance buffer is top-left row-major. Textures in this pipeline
 // use bottom-left coordinates; make that conversion exactly once here.
+//
+// Two masks: RawHole is what the inpainting model fills, RawMask is where its result is shown (InpaintingMaskBuilder).
+//  - A person with a selected body part is a hole as a whole, so the model only sees the background around the person and never
+//    extends the colours of neighbouring parts (arms, neck, feet) into the selected part. Only the selected part is shown.
+//  - With UseDisplayField, persons selected only for bone/face-gradient opacity are shown where that field changes them (opacity DR
+//    above DisplayFieldThreshold); the rest of the person stays the camera image and outside the headset's DR patches.
 StructuredBuffer<uint> ValidObjects;
 StructuredBuffer<int2> YOLOMaskBuffer;
-RWStructuredBuffer<uint> ObjectBounds; // minX,minY,maxX,maxY,count per object
+RWStructuredBuffer<uint> ObjectBounds; // minX,minY,maxX,maxY,count per object (of the hole)
+RWStructuredBuffer<uint> HoleObjects;  // 1 for an object with a selected body part
 RWTexture2D<float> RawMask;
+RWTexture2D<float> RawHole;
+StructuredBuffer<float4> DisplayField; // bone/face DR field per segmentation pixel (x = opacity DR), see SegmentationCommon.hlsl
+int UseDisplayField;
+int PersonClass;
+float DisplayFieldThreshold;
 uint MaskWidth;
 uint MaskHeight;
 uint NumObjects;
@@ -50,25 +63,48 @@ void InitBounds(uint3 id : SV_DispatchThreadID)
     ObjectBounds[offset + 2] = 0;
     ObjectBounds[offset + 3] = 0;
     ObjectBounds[offset + 4] = 0;
+    HoleObjects[id.x] = 0;
+}
+
+[numthreads(8,8,1)]
+void MarkHoleObjects(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= MaskWidth || id.y >= MaskHeight) return;
+    int2 info = YOLOMaskBuffer[id.y * MaskWidth + id.x];
+    int objectId = info.x;
+    if (objectId < 0 || objectId >= (int)min(NumObjects, MaxObjects)) return;
+    if (IsPartSelected(info.y, objectId)) InterlockedOr(HoleObjects[objectId], 1u);
 }
 
 [numthreads(8,8,1)]
 void CreateMask(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= MaskWidth || id.y >= MaskHeight) return;
-    int2 info = YOLOMaskBuffer[id.y * MaskWidth + id.x];
+    uint index = id.y * MaskWidth + id.x;
+    int2 info = YOLOMaskBuffer[index];
     int objectId = info.x;
     bool valid = objectId >= 0 && objectId < (int)min(NumObjects, MaxObjects);
+    bool hole = false, display = false;
     // Do not index a buffer in a compound boolean: shader compilers may
     // evaluate both sides, including an invalid background object ID.
     if (valid)
     {
-        valid = ValidObjects[objectId] != 0;
-        if (!valid) valid = IsPartSelected(info.y, objectId);
+        bool objectSelected = ValidObjects[objectId] != 0;
+        bool partSelected = IsPartSelected(info.y, objectId);
+        hole = objectSelected || partSelected || HoleObjects[objectId] != 0;
+        display = partSelected;
+        if (objectSelected)
+        {
+            bool fromField = UseDisplayField != 0 && (int)((uint)info.y % 1000u) == PersonClass;
+            float opacityDr = 0.0;
+            [branch] if (fromField) opacityDr = DisplayField[index].x;
+            display = display || !fromField || opacityDr > DisplayFieldThreshold;
+        }
     }
     uint y = MaskHeight - 1 - id.y;
-    RawMask[uint2(id.x, y)] = valid ? 1.0 : 0.0;
-    if (!valid) return;
+    RawMask[uint2(id.x, y)] = display ? 1.0 : 0.0;
+    RawHole[uint2(id.x, y)] = hole ? 1.0 : 0.0;
+    if (!hole) return;
     uint offset = (uint)objectId * 5;
     InterlockedMin(ObjectBounds[offset], id.x);
     InterlockedMin(ObjectBounds[offset + 1], y);

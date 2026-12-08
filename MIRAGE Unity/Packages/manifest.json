@@ -23,6 +23,7 @@
     "com.unity.xr.interaction.toolkit": "3.2.1",
     "com.unity.xr.openxr": "1.17.1",
     "com.varjo.xr": "https://github.com/varjocom/VarjoUnityXRPlugin.git",
+    "org.nesnausk.gaussian-splatting": "https://github.com/aras-p/UnityGaussianSplatting.git?path=/package#v2.0.0",
     "com.unity.modules.accessibility": "1.0.0",
     "com.unity.modules.ai": "1.0.0",
     "com.unity.modules.androidjni": "1.0.0",

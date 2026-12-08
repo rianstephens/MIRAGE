@@ -71,7 +71,7 @@ namespace UnityEngine
         public T[] GetComponentsInChildren<T>(bool inactive = false) where T : class => gameObject.GetComponentsInChildren<T>(inactive);
     }
     public class Transform : Component { public Transform parent; public readonly List<GameObject> Children = new List<GameObject>(); public int childCount => Children.Count; public void SetSiblingIndex(int index) { } }
-    public static class Mathf { public static int Min(int a, int b) => a < b ? a : b; }
+    public static class Mathf { public static int Min(int a, int b) => a < b ? a : b; public static float Max(float a, float b) => a > b ? a : b; }
     public class MonoBehaviour : Component { public bool enabled = true; }
     public class Sprite : Object { }
     public struct Color
@@ -145,13 +145,25 @@ public class ModelRunner : MonoBehaviour { public float UpdateRate = 1; public b
 public class YOLOSegmentationRunner : ModelRunner { }
 public class PartParsingRunner : ModelRunner { public bool SupportsPart(int lipLabel) => true; }
 public class DepthEstimationRunner : ModelRunner { public bool UsesMetricDepth; }
-public class InpaintingRunner : ModelRunner { }
+public class InpaintingRunner : ModelRunner { public bool PersonOnlyForFieldOpacity { get; set; } }
 // Bone-gradient DR seams: record what the UI applied
 public class PoseRunner : ModelRunner
 {
     public bool IsPrepared = true; public float Fade; public BoneDrValue[] Values = new BoneDrValue[0];
     public bool UsesOpacity, UsesBlur, UsesOutline; public float MaxOutlinePx;
     public void SetBoneDr(IList<BoneDrValue> values, float fade)
+    {
+        Values = new List<BoneDrValue>(values).ToArray(); Fade = fade; UsesOpacity = UsesBlur = UsesOutline = false; MaxOutlinePx = 0;
+        foreach (var v in Values) { UsesOpacity |= v.Opacity > 0; UsesBlur |= v.Blur > 0; UsesOutline |= v.Outline > 0; MaxOutlinePx = Math.Max(MaxOutlinePx, v.Outline); }
+    }
+    public bool UsesEffect(EffectType type) => type == EffectType.Opacity ? UsesOpacity : type == EffectType.GaussianBlur ? UsesBlur : type == EffectType.Outline && UsesOutline;
+}
+public class FaceRunner : ModelRunner
+{
+    public bool IsPrepared = true; public float Fade; public BoneDrValue[] Values = new BoneDrValue[0];
+    public bool UsesOpacity, UsesBlur, UsesOutline; public float MaxOutlinePx;
+    public static bool IsAvailable(FaceRunner runner) => runner != null && runner.ModelAsset != null;
+    public void SetFaceDr(IList<BoneDrValue> values, float fade)
     {
         Values = new List<BoneDrValue>(values).ToArray(); Fade = fade; UsesOpacity = UsesBlur = UsesOutline = false; MaxOutlinePx = 0;
         foreach (var v in Values) { UsesOpacity |= v.Opacity > 0; UsesBlur |= v.Blur > 0; UsesOutline |= v.Outline > 0; MaxOutlinePx = Math.Max(MaxOutlinePx, v.Outline); }
@@ -170,7 +182,7 @@ public class Pipeline : MonoBehaviour { public InpaintingRunner ActiveInpainting
 public class StudyManager : MonoBehaviour
 {
     public static StudyManager Instance;
-    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effects, List<Toggle> layers, MiragePresetBones bones = null) { }
+    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effects, List<Toggle> layers, MiragePresetBones bones = null, MiragePresetFace face = null) { }
 }
 public class PresetProbeHandler : MonoBehaviour, IEffectHandler
 {

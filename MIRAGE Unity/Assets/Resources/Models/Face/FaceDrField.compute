@@ -1,0 +1,226 @@
+#pragma kernel CropFaces
+#pragma kernel RasterizeFaces
+#pragma kernel ShadeFaces
+
+// Face-gradient DR (see FaceRunner.cs and FaceRegions.cs for the model). FaceRegions.Evaluate is the CPU reference of ShadeFaces,
+// keep both in sync.
+//
+// CropFaces:      cuts the rotated square crop of every face out of the camera frame (RGB 0-1, NCHW, black outside the frame)
+// RasterizeFaces: one thread per mesh triangle and face; marks the pixels of the triangle that belong to the face's person with the
+//                 closest triangle (depth from the landmarks, InterlockedMin)
+// ShadeFaces:     per marked pixel: UV of the face layout from the triangle, the region distances at that UV, the face DR; writes
+//                 max(bone DR, face DR) into the bone field and clears the mark for the next frame
+
+#define NUM_REGIONS 10
+#define NUM_VERTICES 478
+#define CROP_SIZE 256
+#define PART_BASE 1000
+#define MIN_FADE 0.1
+#define NO_FACE 0xFFFFFFFFu
+#define MAX_SPAN 512
+
+uint Width;
+uint Height;
+
+// ---------------------------------------------------------------- CropFaces
+Texture2D<float4> Frame;
+SamplerState sampler_linear_clamp;
+uint FrameWidth;
+uint FrameHeight;
+int InputIsLinear;                       // 1 if sampling the frame returns linear light (Linear color space project)
+StructuredBuffer<float4> Crops;          // per face: centre x, y, side (image pixels, y down), angle of the crop's x axis (radians)
+RWStructuredBuffer<float> InputTensor;   // N x 3 x 256 x 256
+
+float3 LinearToSRGB(float3 color)
+{
+    color = saturate(color);
+    return lerp(12.92 * color, 1.055 * pow(color, 1.0 / 2.4) - 0.055, step(0.0031308, color));
+}
+
+[numthreads(8, 8, 1)]
+void CropFaces(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CROP_SIZE || id.y >= CROP_SIZE)
+        return;
+    float4 crop = Crops[id.z];
+    float s = crop.z / CROP_SIZE;
+    float c = cos(crop.w), n = sin(crop.w);
+    float2 o = (float2(id.xy) + 0.5 - 0.5 * CROP_SIZE) * s;
+    float2 pixel = crop.xy + float2(o.x * c - o.y * n, o.x * n + o.y * c);
+    float2 uv = pixel / float2(FrameWidth, FrameHeight);
+
+    float3 rgb = float3(0, 0, 0); // zero padding outside of the frame, as MediaPipe's crop
+    if (all(uv >= 0.0) && all(uv <= 1.0))
+    {
+        rgb = Frame.SampleLevel(sampler_linear_clamp, float2(uv.x, 1.0 - uv.y), 0).rgb; // frames are stored bottom-up
+        if (InputIsLinear != 0)
+            rgb = LinearToSRGB(rgb); // the model was trained on ordinary sRGB images
+    }
+    uint plane = CROP_SIZE * CROP_SIZE;
+    uint index = id.z * 3 * plane + id.y * CROP_SIZE + id.x;
+    InputTensor[index] = rgb.r;
+    InputTensor[index + plane] = rgb.g;
+    InputTensor[index + 2 * plane] = rgb.b;
+}
+
+// ---------------------------------------------------------------- Field
+int NumObjects;                          // valid entries of ObjectSlot
+int PersonClass;
+uint NumFaces;
+uint TriangleCount;
+uint AtlasSize;
+
+StructuredBuffer<int2> Segmentation;     // YOLO instance buffer: object index, class code
+StructuredBuffer<int> ObjectSlot;        // object index -> person slot of the bone field, -1 if the object has no pose
+StructuredBuffer<float4> FaceVertices;   // (face * NUM_VERTICES + landmark): x, y (field pixels), depth (0 closest - 1), 0
+StructuredBuffer<float4> FaceParams;     // per face: x = boundary softness (UV), y = presence (0-1), z = fade (0.1-1), w = person slot
+StructuredBuffer<float2> VertexUv;       // per landmark: UV in the face layout
+StructuredBuffer<uint> Triangles;        // 3 landmark indices per triangle
+StructuredBuffer<float4> RegionValues;   // per region: opacity DR, blur DR, outline px, inradius (UV)
+StructuredBuffer<float> Distances;       // [y][x][region] signed distance (UV, negative inside), AtlasSize x AtlasSize
+RWStructuredBuffer<uint> FaceIds;        // per pixel: depth (18 bit) | face (4 bit) | triangle (10 bit), NO_FACE if none
+RWStructuredBuffer<float4> Field;        // bone field: opacity DR, blur DR, outline px, 1 if posed person
+
+float Cross2(float2 a, float2 b)
+{
+    return a.x * b.y - a.y * b.x;
+}
+
+// Barycentric weights of p in triangle (a, b, c); false for degenerate triangles
+bool Barycentric(float2 p, float2 a, float2 b, float2 c, out float3 w)
+{
+    float area = Cross2(b - a, c - a);
+    w = float3(0, 0, 0);
+    if (abs(area) < 1e-6)
+        return false;
+    w.x = Cross2(c - b, p - b) / area;
+    w.y = Cross2(a - c, p - c) / area;
+    w.z = 1.0 - w.x - w.y;
+    return true;
+}
+
+int PersonSlot(uint index)
+{
+    int2 c = Segmentation[index];
+    int slot = -1;
+    // Do not index a buffer in a compound boolean (background has object index -1)
+    if (c.x >= 0 && c.x < NumObjects && c.y >= 0 && ((uint)c.y % (uint)PART_BASE) == (uint)PersonClass)
+        slot = ObjectSlot[c.x];
+    return slot;
+}
+
+[numthreads(64, 1, 1)]
+void RasterizeFaces(uint3 id : SV_DispatchThreadID)
+{
+    uint tri = id.x, face = id.y;
+    if (tri >= TriangleCount || face >= NumFaces)
+        return;
+    uint baseIndex = face * NUM_VERTICES;
+    float4 a = FaceVertices[baseIndex + Triangles[tri * 3]];
+    float4 b = FaceVertices[baseIndex + Triangles[tri * 3 + 1]];
+    float4 c = FaceVertices[baseIndex + Triangles[tri * 3 + 2]];
+    int slot = (int)FaceParams[face].w;
+
+    float2 lo = max(floor(min(a.xy, min(b.xy, c.xy))), 0.0);
+    float2 hi = min(ceil(max(a.xy, max(b.xy, c.xy))), float2(Width, Height));
+    if (any(hi <= lo) || any(hi - lo > MAX_SPAN))
+        return;
+    for (uint y = (uint)lo.y; y < (uint)hi.y; y++)
+    {
+        for (uint x = (uint)lo.x; x < (uint)hi.x; x++)
+        {
+            float3 w;
+            if (!Barycentric(float2(x, y) + 0.5, a.xy, b.xy, c.xy, w) || any(w < -1e-4))
+                continue;
+            uint index = y * Width + x;
+            if (PersonSlot(index) != slot)
+                continue;
+            float depth = saturate(w.x * a.z + w.y * b.z + w.z * c.z);
+            uint packed = ((uint)(depth * 262143.0) << 14) | (face << 10) | tri;
+            InterlockedMin(FaceIds[index], packed);
+        }
+    }
+}
+
+// Bilinear sample of all region distances at uv (texel centres at (i + 0.5) / AtlasSize, clamped), as FaceRegions.Sample
+void SampleDistances(float2 uv, out float distances[NUM_REGIONS])
+{
+    float n = (float)AtlasSize;
+    float2 t = clamp(uv * n - 0.5, 0.0, n - 1.0);
+    uint x0 = (uint)t.x, y0 = (uint)t.y;
+    uint x1 = min(x0 + 1, AtlasSize - 1), y1 = min(y0 + 1, AtlasSize - 1);
+    float2 f = t - float2(x0, y0);
+    [unroll]
+    for (int r = 0; r < NUM_REGIONS; r++)
+    {
+        float d00 = Distances[(y0 * AtlasSize + x0) * NUM_REGIONS + r], d10 = Distances[(y0 * AtlasSize + x1) * NUM_REGIONS + r];
+        float d01 = Distances[(y1 * AtlasSize + x0) * NUM_REGIONS + r], d11 = Distances[(y1 * AtlasSize + x1) * NUM_REGIONS + r];
+        float top = d00 + (d10 - d00) * f.x, bottom = d01 + (d11 - d01) * f.x;
+        distances[r] = top + (bottom - top) * f.y;
+    }
+}
+
+[numthreads(8, 8, 1)]
+void ShadeFaces(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= Width || id.y >= Height)
+        return;
+    uint index = id.y * Width + id.x;
+    uint packed = FaceIds[index];
+    if (packed == NO_FACE)
+        return;
+    FaceIds[index] = NO_FACE;
+    uint face = (packed >> 10) & 15u, tri = packed & 1023u;
+    if (face >= NumFaces || tri >= TriangleCount)
+        return;
+
+    uint i0 = Triangles[tri * 3], i1 = Triangles[tri * 3 + 1], i2 = Triangles[tri * 3 + 2];
+    uint baseIndex = face * NUM_VERTICES;
+    float3 w;
+    Barycentric(float2(id.xy) + 0.5, FaceVertices[baseIndex + i0].xy, FaceVertices[baseIndex + i1].xy, FaceVertices[baseIndex + i2].xy, w);
+    w = max(w, 0.0);
+    w /= max(1e-6, w.x + w.y + w.z);
+    float2 uv = w.x * VertexUv[i0] + w.y * VertexUv[i1] + w.z * VertexUv[i2];
+
+    float distances[NUM_REGIONS];
+    SampleDistances(uv, distances);
+    int own = 0;
+    [unroll]
+    for (int r = 1; r < NUM_REGIONS; r++)
+        if (distances[r] < distances[own])
+            own = r;
+    // nearest: distance to the nearest other region (boundary weights); second: its signed distance (ramp depth, 0 where the owner changes)
+    float nearest = 1e30, second = 1e30;
+    [unroll]
+    for (int q = 0; q < NUM_REGIONS; q++)
+    {
+        if (q != own)
+        {
+            nearest = min(nearest, max(0.0, distances[q]));
+            second = min(second, distances[q]);
+        }
+    }
+
+    float4 parameters = FaceParams[face];
+    float softness = max(1e-4, parameters.x);
+    float4 ownValue = RegionValues[own];
+    float3 accumulated = ownValue.xyz;
+    float weightSum = 1.0;
+    [unroll]
+    for (int k = 0; k < NUM_REGIONS; k++)
+    {
+        if (k == own)
+            continue;
+        float weight = exp(-(max(0.0, distances[k]) - nearest) / softness);
+        accumulated += weight * RegionValues[k].xyz;
+        weightSum += weight;
+    }
+    float3 joint = accumulated / weightSum;
+    float depth = max(0.0, 0.5 * (second - distances[own]));
+    float u = min(1.0, depth / max(1e-6, ownValue.w));
+    float x = saturate(u / max(MIN_FADE, parameters.z));
+    float3 dr = lerp(joint, ownValue.xyz, x * (2.0 - x)) * saturate(parameters.y);
+
+    float4 current = Field[index];
+    Field[index] = float4(max(current.xyz, dr), 1);
+}

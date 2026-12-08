@@ -68,8 +68,11 @@ public class Pipeline : MonoBehaviour
     [SerializeField] private PartParsingRunner partParsingModel;
     [Tooltip("Optional pose model (YOLO pose) for the bone-gradient DR. Found automatically if the PoseEstimation prefab is in the scene.")]
     [SerializeField] private PoseRunner poseModel;
+    [Tooltip("Optional face landmark model for the face-gradient DR (needs the pose model). Found automatically if the FaceLandmarks object is in the scene.")]
+    [SerializeField] private FaceRunner faceModel;
     public PartParsingRunner ActivePartParsingModel => partParsingModel;
     public PoseRunner ActivePoseModel => poseModel;
+    public FaceRunner ActiveFaceModel => faceModel;
     public InpaintingRunner ActiveInpaintingModel => inpaintingModel;
     public CameraInput ActiveSourceInput => sourceInput != null ? sourceInput : CameraInput.Instance;
     public SecondaryViewpoint[] SecondaryViewpoints => secondaryViewpoints;
@@ -118,6 +121,7 @@ public class Pipeline : MonoBehaviour
         if (depthModel == null) depthModel = FindAnyObjectByType<DepthEstimationRunner>();
         if (partParsingModel == null) partParsingModel = FindAnyObjectByType<PartParsingRunner>();
         if (poseModel == null) poseModel = FindAnyObjectByType<PoseRunner>();
+        if (faceModel == null) faceModel = FindAnyObjectByType<FaceRunner>();
         if (inpaintingModel == null)
         {
             var candidates = FindObjectsByType<InpaintingRunner>(FindObjectsSortMode.None)
@@ -175,6 +179,27 @@ public class Pipeline : MonoBehaviour
                 poseModel = null;
             }
             else segmentationModel.AttachPose(poseModel);
+        }
+        // The face model is optional and builds on the pose model: faces belong to tracked persons and share the bone field
+        if (faceModel != null)
+        {
+            if (!faceModel.IsPrepared)
+            {
+                if (faceModel.ModelAsset != null)
+                    Debug.LogWarning("Face could not start, check its Model Asset and the Console. Face-gradient DR is disabled.", faceModel);
+                faceModel = null;
+            }
+            else if (poseModel == null)
+            {
+                Debug.LogWarning("Face-gradient DR needs the pose model (PoseEstimation with an ONNX). It is disabled.", faceModel);
+                faceModel = null;
+            }
+            else if (faceModel.OutputWidth != segmentationModel.OutputWidth || faceModel.OutputHeight != segmentationModel.OutputHeight)
+            {
+                Debug.LogError("Face and segmentation output dimensions must match. Face-gradient DR is disabled.", faceModel);
+                faceModel = null;
+            }
+            else poseModel.AttachFace(faceModel);
         }
         postProcessingOverlay = CreateTexture(segmentationModel.OutputWidth, segmentationModel.OutputHeight, "MIRAGE effects");
         imagePostProcessingOverlay = CreateTexture(segmentationModel.ImageWidth, segmentationModel.ImageHeight, "MIRAGE image effects");
@@ -275,6 +300,7 @@ public class Pipeline : MonoBehaviour
             bool needCpuMetadata = ForceCpuMetadataReadback || HasActiveCpuPostProcessors();
             bool partsActive = partParsingModel != null && partParsingModel.enabled && partParsingModel.IsEnabled && partParsingModel.IsPrepared;
             bool posesActive = poseModel != null && poseModel.enabled && poseModel.IsEnabled && poseModel.IsPrepared;
+            bool facesActive = posesActive && faceModel != null && faceModel.IsActiveStage;
             // Body parts crop persons by their bounding boxes, which are part of the compact CPU metadata.
             // Poses are assigned to persons by their bounding boxes as well.
             segmentationModel.RequireCpuMetadataReadback = needCpuMetadata || partsActive || posesActive;
@@ -283,6 +309,7 @@ public class Pipeline : MonoBehaviour
             segmentationModel.SetInputFrame(frameId, capturedAt);
             depthModel.SetInputFrame(frameId, capturedAt);
             if (posesActive) poseModel.SetInputFrame(frameId, capturedAt);
+            if (facesActive) faceModel.SetInputFrame(frameId, capturedAt);
             bool skipIdleDepth = AutoSkipDepthWhenIdle && !needCpuMetadata && !HasAnyActiveGpuOrInpaintingEffect();
             bool useDepth = depthModel.IsEnabled && depthModel.IsPrepared && !skipIdleDepth;
             depthModel.ActiveThisFrame = useDepth;
@@ -295,15 +322,18 @@ public class Pipeline : MonoBehaviour
                 yield return RunSegmentation(processingFrame);
                 if (useDepth) yield return RunDepth(processingFrame);
                 if (posesActive) yield return poseModel.RunModel(processingFrame);
+                if (facesActive) yield return faceModel.RunModel(processingFrame);
             }
             else
             {
-                // The pose model reads the same snapshot and is independent of segmentation and depth
-                bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive;
+                // The pose and face models read the same snapshot and are independent of segmentation and depth. The faces are
+                // cropped from the persons tracked up to the last frame, so they do not wait for this frame's poses.
+                bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive, faceDone = !facesActive;
                 StartCoroutine(Complete(RunSegmentation(processingFrame), () => segmentationDone = true));
                 if (useDepth) StartCoroutine(Complete(RunDepth(processingFrame), () => depthDone = true));
                 if (posesActive) StartCoroutine(Complete(poseModel.RunModel(processingFrame), () => poseDone = true));
-                while (!segmentationDone || !depthDone || !poseDone) yield return null;
+                if (facesActive) StartCoroutine(Complete(faceModel.RunModel(processingFrame), () => faceDone = true));
+                while (!segmentationDone || !depthDone || !poseDone || !faceDone) yield return null;
             }
 
             // No next segmentation starts while downstream models read its buffers.
@@ -320,7 +350,8 @@ public class Pipeline : MonoBehaviour
                 yield return partParsingModel.RunModel(processingFrame, segmentationModel);
                 SetTiming(partParsingTimeText, "Body parts", partsStartedAt);
             }
-            // Always built while bones have DR (also if the pose model missed this frame), so effects read a field of this frame
+            // Always built while bones or faces have DR (also if the pose model missed this frame), so effects read a field of this frame.
+            // It includes the faces when the face stage runs.
             if (posesActive)
             {
                 poseModel.BuildField(segmentationModel, capturedAt);
@@ -354,6 +385,7 @@ public class Pipeline : MonoBehaviour
             {
                 inpaintingModel.SetInputFrame(frameId, capturedAt);
                 inpaintingModel.UseDepthFilter = useDepth;
+                inpaintingModel.FieldBuffer = posesActive ? poseModel.FieldBuffer : null;
                 benchmarkManager.StartInpainting();
                 double startedAt = Time.realtimeSinceStartupAsDouble;
                 yield return inpaintingModel.RunModel(processingFrame, segmentationModel, depthModel.ObjectDepthBuffer);
@@ -664,7 +696,8 @@ public class Pipeline : MonoBehaviour
         if (text != null) text.text = $"{stage}: {(Time.realtimeSinceStartupAsDouble - start) * 1000.0:F1} ms";
     }
 
-    private static RenderTexture CreateTexture(int width, int height, string label)
+    /// <summary>Frame, overlay and inpainting textures of the pipeline: ARGB32 in the project's colour space (sRGB in Linear), random write</summary>
+    public static RenderTexture CreateTexture(int width, int height, string label)
     {
         var texture = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
             { name = label, enableRandomWrite = true };

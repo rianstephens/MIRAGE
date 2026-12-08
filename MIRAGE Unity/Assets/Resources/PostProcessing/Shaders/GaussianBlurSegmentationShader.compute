@@ -117,7 +117,8 @@ void VerticalBlur(uint3 id : SV_DispatchThreadID)
             color += TempResult[sampleCoord] * weight;
             weightSum += weight;
         }
-        Result[inputCoord] = color / weightSum;
+        color /= weightSum;
+        Result[inputCoord] = float4(OutputColor(color.rgb), color.a);
     }
 }
 

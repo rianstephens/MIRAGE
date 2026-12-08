@@ -500,6 +500,17 @@
       },
       "hash": "d074462f6c99b8e8bc6d83037457973496cb47d9"
     },
+    "org.nesnausk.gaussian-splatting": {
+      "version": "https://github.com/aras-p/UnityGaussianSplatting.git?path=/package#v2.0.0",
+      "depth": 0,
+      "source": "git",
+      "dependencies": {
+        "com.unity.burst": "1.8.8",
+        "com.unity.collections": "2.1.4",
+        "com.unity.mathematics": "1.2.6"
+      },
+      "hash": "0cc0bf8bb0e9af75ff1c002592024f86057ced58"
+    },
     "com.unity.modules.accessibility": {
       "version": "1.0.0",
       "depth": 0,

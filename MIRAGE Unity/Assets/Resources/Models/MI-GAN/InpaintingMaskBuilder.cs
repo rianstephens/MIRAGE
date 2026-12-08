@@ -8,11 +8,21 @@ using UnityEngine.Rendering;
 /// Shared class/depth selection and mask preparation for inpainting backends.
 /// Only compact per-object bounds are read back; segmentation pixels stay on GPU.
 /// The textures and PixelBounds use bottom-left coordinates.
+///
+/// <see cref="HoleMask"/> is what the model fills, <see cref="AlphaMask"/> where the fill is shown (CreateMask.compute). They differ for
+/// body parts (the whole person is filled from the background around it, only the selected part is shown) and for persons selected only
+/// by bone/face-gradient opacity (shown where the field changes them). <see cref="PixelBounds"/> enclose the hole.
 /// </summary>
 public sealed class InpaintingMaskBuilder : IDisposable
 {
     public RenderTexture RawMask { get; private set; }
     public RenderTexture AlphaMask { get; private set; }
+    /// <summary>Unfeathered hole (1 = fill), a superset of <see cref="RawMask"/></summary>
+    public RenderTexture RawHole { get; private set; }
+    /// <summary>Hole after the same dilation and feathering as <see cref="AlphaMask"/>; covers every pixel where AlphaMask is above 0</summary>
+    public RenderTexture HoleMask { get; private set; }
+    /// <summary>Opacity DR above which a person selected only by bone/face-gradient opacity shows the fill (below 1/255 nothing visible changes)</summary>
+    public const float DisplayFieldThreshold = 1f / 255f;
     public int MaskWidth { get; private set; }
     public int MaskHeight { get; private set; }
     public bool HasTargets => PixelBounds.Count != 0;
@@ -26,12 +36,15 @@ public sealed class InpaintingMaskBuilder : IDisposable
     private ComputeBuffer boundsBuffer;
     private ComputeBuffer dummyDepth;
     private ComputeBuffer settingsBuffer;
+    private ComputeBuffer holeObjects;
+    private ComputeBuffer dummyField;
     private InpaintingSettingStruct[] settingsData;
     private uint[] boundsData;
     private RenderTexture scratch;
     private RenderTexture dilated;
     private readonly int validateKernel;
     private readonly int initBoundsKernel;
+    private readonly int markHolesKernel;
     private readonly int maskKernel;
     private bool disposed;
 
@@ -43,12 +56,17 @@ public sealed class InpaintingMaskBuilder : IDisposable
         processing = LoadShader("Models/MI-GAN/InpaintingProcessing");
         validateKernel = validator.FindKernel("ValidateObjects");
         initBoundsKernel = maskShader.FindKernel("InitBounds");
+        markHolesKernel = maskShader.FindKernel("MarkHoleObjects");
         maskKernel = maskShader.FindKernel("CreateMask");
         AllocateBuffers(capacity);
     }
 
+    /// <param name="displayField">
+    /// Bone/face-gradient DR field of this frame (PoseRunner.FieldBuffer), or null. When set, persons selected only by that field's
+    /// opacity show the fill only where the field changes them; pass null when the person class itself is selected for inpainting.
+    /// </param>
     public IEnumerator Build(YOLOSegmentationRunner yolo, ComputeBuffer depth,
-        InpaintingSetting[] settings, bool useDepthFilter, int dilationPixels, int featherPixels)
+        InpaintingSetting[] settings, bool useDepthFilter, int dilationPixels, int featherPixels, ComputeBuffer displayField = null)
     {
         if (disposed) throw new ObjectDisposedException(nameof(InpaintingMaskBuilder));
         if (yolo == null || yolo.OutputWidth <= 0 || yolo.OutputHeight <= 0)
@@ -65,6 +83,8 @@ public sealed class InpaintingMaskBuilder : IDisposable
         {
             ClearTexture(RawMask);
             ClearTexture(AlphaMask);
+            ClearTexture(RawHole);
+            ClearTexture(HoleMask);
             yield break;
         }
 
@@ -82,38 +102,37 @@ public sealed class InpaintingMaskBuilder : IDisposable
         maskShader.SetInt("NumObjects", count);
         maskShader.SetInt("MaxObjects", capacity);
         maskShader.SetBuffer(initBoundsKernel, "ObjectBounds", boundsBuffer);
+        maskShader.SetBuffer(initBoundsKernel, "HoleObjects", holeObjects);
         maskShader.Dispatch(initBoundsKernel, Mathf.CeilToInt(capacity / 64f), 1, 1);
-        maskShader.SetBuffer(maskKernel, "ValidObjects", validObjects);
-        // Includes body parts when the part parsing stage produced a result for this frame
-        maskShader.SetBuffer(maskKernel, "YOLOMaskBuffer", yolo.ActiveOutputBuffer);
-        maskShader.SetBuffer(maskKernel, "SelectedClasses", settingsBuffer);
         maskShader.SetInt("NumSelectedClasses", settings.Length);
         maskShader.SetInt("UseDepthFilter", useDepthFilter ? 1 : 0);
-        maskShader.SetBuffer(maskKernel, "DepthBuffer", useDepthFilter ? depth : dummyDepth);
+        bool useField = displayField != null && displayField.count >= MaskWidth * MaskHeight;
+        maskShader.SetInt("UseDisplayField", useField ? 1 : 0);
+        maskShader.SetInt("PersonClass", BodyParts.PersonClassId);
+        maskShader.SetFloat("DisplayFieldThreshold", DisplayFieldThreshold);
+        // Includes body parts when the part parsing stage produced a result for this frame
+        foreach (int kernel in new[] { markHolesKernel, maskKernel })
+        {
+            maskShader.SetBuffer(kernel, "YOLOMaskBuffer", yolo.ActiveOutputBuffer);
+            maskShader.SetBuffer(kernel, "SelectedClasses", settingsBuffer);
+            maskShader.SetBuffer(kernel, "DepthBuffer", useDepthFilter ? depth : dummyDepth);
+            maskShader.SetBuffer(kernel, "HoleObjects", holeObjects);
+        }
+        maskShader.Dispatch(markHolesKernel, Mathf.CeilToInt(MaskWidth / 8f), Mathf.CeilToInt(MaskHeight / 8f), 1);
+        maskShader.SetBuffer(maskKernel, "ValidObjects", validObjects);
         maskShader.SetBuffer(maskKernel, "ObjectBounds", boundsBuffer);
+        maskShader.SetBuffer(maskKernel, "DisplayField", useField ? displayField : dummyField);
         maskShader.SetTexture(maskKernel, "RawMask", RawMask);
+        maskShader.SetTexture(maskKernel, "RawHole", RawHole);
         maskShader.Dispatch(maskKernel, Mathf.CeilToInt(MaskWidth / 8f), Mathf.CeilToInt(MaskHeight / 8f), 1);
 
         // Snapshot the selected masks before yielding. Subsequent model updates
         // cannot change this run's mask or object bounds.
         int clampedDilation = Mathf.Clamp(dilationPixels, 0, 16);
         int clampedFeather = Mathf.Clamp(featherPixels, 0, 16);
-        RenderTexture afterDilation = RawMask;
-        if (clampedDilation > 0)
-        {
-            ProcessMask("DilateHorizontal", RawMask, scratch, clampedDilation);
-            ProcessMask("DilateVertical", scratch, dilated, clampedDilation);
-            afterDilation = dilated;
-        }
-        if (clampedFeather > 0)
-        {
-            ProcessMask("FeatherHorizontal", afterDilation, scratch, clampedFeather);
-            ProcessMask("FeatherVertical", scratch, AlphaMask, clampedFeather);
-        }
-        else
-        {
-            Graphics.Blit(afterDilation, AlphaMask);
-        }
+        // Dilation and feathering only grow a mask, and the hole contains the shown mask, so HoleMask >= AlphaMask everywhere
+        DilateAndFeather(RawMask, AlphaMask, clampedDilation, clampedFeather);
+        DilateAndFeather(RawHole, HoleMask, clampedDilation, clampedFeather);
 
         if (SystemInfo.supportsAsyncGPUReadback)
         {
@@ -140,6 +159,26 @@ public sealed class InpaintingMaskBuilder : IDisposable
             if (boundsData[offset + 4] == 0) continue;
             PixelBounds.Add(Rect.MinMaxRect(boundsData[offset], boundsData[offset + 1],
                 boundsData[offset + 2] + 1, boundsData[offset + 3] + 1));
+        }
+    }
+
+    private void DilateAndFeather(RenderTexture source, RenderTexture destination, int dilation, int feather)
+    {
+        RenderTexture afterDilation = source;
+        if (dilation > 0)
+        {
+            ProcessMask("DilateHorizontal", source, scratch, dilation, source);
+            ProcessMask("DilateVertical", scratch, dilated, dilation, source);
+            afterDilation = dilated;
+        }
+        if (feather > 0)
+        {
+            ProcessMask("FeatherHorizontal", afterDilation, scratch, feather, source);
+            ProcessMask("FeatherVertical", scratch, destination, feather, source);
+        }
+        else
+        {
+            Graphics.Blit(afterDilation, destination);
         }
     }
 
@@ -170,8 +209,11 @@ public sealed class InpaintingMaskBuilder : IDisposable
         validObjects?.Release();
         boundsBuffer?.Release();
         dummyDepth?.Release();
+        holeObjects?.Release();
+        if (dummyField == null) dummyField = new ComputeBuffer(1, sizeof(float) * 4);
         capacity = count;
         validObjects = new ComputeBuffer(capacity, sizeof(uint));
+        holeObjects = new ComputeBuffer(capacity, sizeof(uint));
         boundsBuffer = new ComputeBuffer(capacity * 5, sizeof(uint));
         dummyDepth = new ComputeBuffer(capacity, sizeof(float));
         dummyDepth.SetData(new float[capacity]);
@@ -186,11 +228,13 @@ public sealed class InpaintingMaskBuilder : IDisposable
         MaskHeight = height;
         RawMask = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting selected mask");
         AlphaMask = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting feathered alpha");
+        RawHole = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting hole");
+        HoleMask = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting feathered hole");
         scratch = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting mask scratch");
         dilated = CreateTexture(width, height, RenderTextureFormat.RFloat, "Inpainting dilated mask");
     }
 
-    private void ProcessMask(string name, RenderTexture source, RenderTexture destination, int radius)
+    private void ProcessMask(string name, RenderTexture source, RenderTexture destination, int radius, RenderTexture original)
     {
         int kernel = processing.FindKernel(name);
         processing.SetInt("Width", MaskWidth);
@@ -198,7 +242,7 @@ public sealed class InpaintingMaskBuilder : IDisposable
         processing.SetInt("Radius", radius);
         processing.SetTexture(kernel, "MaskSource", source);
         processing.SetTexture(kernel, "MaskResult", destination);
-        if (name == "FeatherVertical") processing.SetTexture(kernel, "OriginalMask", RawMask);
+        if (name == "FeatherVertical") processing.SetTexture(kernel, "OriginalMask", original);
         processing.Dispatch(kernel, Mathf.CeilToInt(MaskWidth / 8f), Mathf.CeilToInt(MaskHeight / 8f), 1);
     }
 
@@ -251,9 +295,11 @@ public sealed class InpaintingMaskBuilder : IDisposable
     {
         ReleaseTexture(RawMask);
         ReleaseTexture(AlphaMask);
+        ReleaseTexture(RawHole);
+        ReleaseTexture(HoleMask);
         ReleaseTexture(scratch);
         ReleaseTexture(dilated);
-        RawMask = AlphaMask = scratch = dilated = null;
+        RawMask = AlphaMask = RawHole = HoleMask = scratch = dilated = null;
     }
 
     public void Dispose()
@@ -263,6 +309,8 @@ public sealed class InpaintingMaskBuilder : IDisposable
         validObjects.Release();
         boundsBuffer.Release();
         dummyDepth.Release();
+        holeObjects.Release();
+        dummyField.Release();
         settingsBuffer?.Release();
         ReleaseTextures();
         DestroyObject(validator);

@@ -19,6 +19,15 @@ public abstract class InpaintingRunner : ModelRunner
     public virtual void ResetHistory() { }
 
     /// <summary>
+    /// True when the person class is inpainted only for bone/face-gradient opacity (PipelineUIHandler). The fill is then shown only where
+    /// <see cref="FieldBuffer"/> changes a person, so unchanged parts of the person keep the camera image and stay out of DR patches.
+    /// </summary>
+    public bool PersonOnlyForFieldOpacity { get; set; }
+
+    /// <summary>Bone/face DR field of the frame being inpainted (PoseRunner.FieldBuffer, set by Pipeline), or null</summary>
+    public ComputeBuffer FieldBuffer { get; set; }
+
+    /// <summary>
     /// Run the model with the given input and mask as a buffer
     /// </summary>
     /// <param name="input"></param>

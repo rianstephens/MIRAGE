@@ -15,10 +15,18 @@ public class StudyManager : MonoBehaviour
 {
     public static StudyManager Instance;
 
+    /// <summary>
+    /// Further sections of each settings log, by section name (e.g. "headsetView" from <see cref="HeadsetView"/>). The function is
+    /// called when the log is written; its result is serialized with Json.NET. Components register themselves and remove their entry
+    /// when destroyed.
+    /// </summary>
+    public static readonly Dictionary<string, Func<object>> ExtraSettings = new Dictionary<string, Func<object>>();
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStaticState()
     {
         Instance = null;
+        ExtraSettings.Clear();
     }
 
     public int ParticipantID;
@@ -37,7 +45,9 @@ public class StudyManager : MonoBehaviour
 
 
     /// <param name="bones">Applied bone-gradient DR (pose model), null if none</param>
-    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effectSettings, List<Toggle> LayerSettings, MiragePresetBones bones = null) {
+    /// <param name="face">Applied face-gradient DR (face landmark model), null if none</param>
+    public void LogSettings(Dictionary<EffectType, List<EffectSetting>> effectSettings, List<Toggle> LayerSettings, MiragePresetBones bones = null,
+        MiragePresetFace face = null) {
         if(!EnableLogging) return;
         try {
         
@@ -58,6 +68,17 @@ public class StudyManager : MonoBehaviour
         }
         combinedSettings["layers"] = layersObject;
         if (bones != null) combinedSettings["bones"] = JObject.Parse(JsonConvert.SerializeObject(bones));
+        if (face != null) combinedSettings["face"] = JObject.Parse(JsonConvert.SerializeObject(face));
+        foreach (var section in ExtraSettings)
+        {
+            try {
+                var value = section.Value?.Invoke();
+                if (value != null) combinedSettings[section.Key] = JToken.FromObject(value);
+            } catch (Exception exception) {
+                MirageDiagnostics.Record("study.settings.section_failed", "A settings section could not be recorded.",
+                    new { section = section.Key, reason = exception.Message }, "warning");
+            }
+        }
 
         // Create model runners object
         var runnersObject = new JObject();

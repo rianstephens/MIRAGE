@@ -1,0 +1,107 @@
+// Mask of the pixels the DR changed, for showing only DR patches over the headset's passthrough (PatchMaskBuilder).
+//  Changed: one mask texel per block of _Block x _Block image pixels. The layers of the output canvas are composited over the
+//           camera frame (straight alpha, in canvas order); a texel is 1 where the composite differs from the frame, or where
+//           _Coverage (content added to the frame before the pipeline, e.g. the splat person) exceeds 0.5.
+//  Distance: along _Step (columns), the distance to the nearest changed texel within _Radius, or _Radius + 1 if none. The rows form
+//            _Bands equal bands (one per eye image of a stereo frame); the search stays in the texel's band.
+//  Coverage: along _Step (rows), the Euclidean distance d = sqrt(min(k^2 + column distance^2)) to the nearest changed texel
+//            (exact up to _Radius), and the coverage 1 up to _Margin, fading linearly to 0 over _Feather texels.
+// CPU reference: PatchMaskGeometry.Coverage.
+#pragma kernel Changed
+#pragma kernel Distance
+#pragma kernel Coverage
+
+#define MAX_LAYERS 4
+
+Texture2D<float4> _Base;
+Texture2D<float4> _Layer0;
+Texture2D<float4> _Layer1;
+Texture2D<float4> _Layer2;
+Texture2D<float4> _Layer3;
+SamplerState sampler_linear_clamp;
+
+float4 _Tint[MAX_LAYERS]; // RawImage colour per layer; alpha 0 = layer not drawn
+int _LayerCount;
+uint2 _ImageSize;          // camera frame size in pixels (sample grid)
+uint2 _MaskSize;
+int _Block;
+float _Threshold;          // largest channel difference that still counts as unchanged
+
+Texture2D<float> _Input;
+RWTexture2D<float> _Output;
+int2 _Step;
+int _Radius;
+float _Margin;             // texels fully covered around changed texels
+float _Feather;            // texels of the fade beyond the margin
+int _Bands;                // eye images stacked in the frame (1 mono, 2 stereo), StereoLayout.Band
+Texture2D<float> _Coverage; // frame UVs, 0..1 (SplatPerson); used when _HasCoverage is 1
+int _HasCoverage;
+
+float3 Over(float3 below, float4 layer, float4 tint)
+{
+    layer *= tint;
+    return lerp(below, layer.rgb, saturate(layer.a));
+}
+
+[numthreads(8, 8, 1)]
+void Changed(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _MaskSize)) return;
+    float difference = 0.0;
+    for (int j = 0; j < _Block; j++)
+    {
+        for (int i = 0; i < _Block; i++)
+        {
+            uint2 pixel = id.xy * (uint)_Block + uint2(i, j);
+            if (any(pixel >= _ImageSize)) continue;
+            float2 uv = (float2(pixel) + 0.5) / float2(_ImageSize);
+            float3 frame = _Base.SampleLevel(sampler_linear_clamp, uv, 0).rgb;
+            float3 composite = frame;
+            if (_LayerCount > 0) composite = Over(composite, _Layer0.SampleLevel(sampler_linear_clamp, uv, 0), _Tint[0]);
+            if (_LayerCount > 1) composite = Over(composite, _Layer1.SampleLevel(sampler_linear_clamp, uv, 0), _Tint[1]);
+            if (_LayerCount > 2) composite = Over(composite, _Layer2.SampleLevel(sampler_linear_clamp, uv, 0), _Tint[2]);
+            if (_LayerCount > 3) composite = Over(composite, _Layer3.SampleLevel(sampler_linear_clamp, uv, 0), _Tint[3]);
+            float3 d = abs(composite - frame);
+            difference = max(difference, max(d.r, max(d.g, d.b)));
+            if (_HasCoverage != 0 && _Coverage.SampleLevel(sampler_linear_clamp, uv, 0) > 0.5) difference = 2.0;
+        }
+    }
+    _Output[id.xy] = difference > _Threshold ? 1.0 : 0.0;
+}
+
+[numthreads(8, 8, 1)]
+void Distance(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _MaskSize)) return;
+    int2 size = int2(_MaskSize);
+    // Rows of this texel's band (one eye's image in a stereo frame): row r is in band floor(r * bands / rows) (StereoLayout.Band)
+    uint bands = (uint)max(_Bands, 1);
+    uint band = id.y * bands / _MaskSize.y;
+    int first = (int)((band * _MaskSize.y + bands - 1) / bands);
+    int end = (int)(((band + 1) * _MaskSize.y + bands - 1) / bands);
+    float best = _Radius + 1;
+    for (int k = -_Radius; k <= _Radius; k++)
+    {
+        int2 p = int2(id.xy) + k * _Step;
+        if (any(p < 0) || any(p >= size) || p.y < first || p.y >= end) continue;
+        if (_Input[p] > 0.5) best = min(best, (float)abs(k));
+    }
+    _Output[id.xy] = best;
+}
+
+[numthreads(8, 8, 1)]
+void Coverage(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _MaskSize)) return;
+    int2 size = int2(_MaskSize);
+    float best = 3.0e38;
+    for (int k = -_Radius; k <= _Radius; k++)
+    {
+        int2 p = int2(id.xy) + k * _Step;
+        if (any(p < 0) || any(p >= size)) continue;
+        float g = _Input[p];
+        best = min(best, k * k + g * g);
+    }
+    float d = sqrt(best);
+    _Output[id.xy] = d <= _Margin ? 1.0 : (_Feather > 0.0 ? saturate(1.0 - (d - _Margin) / _Feather) : 0.0);
+}

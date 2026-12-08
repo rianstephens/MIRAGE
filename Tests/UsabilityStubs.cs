@@ -114,3 +114,4 @@ namespace UnityEditor.SceneManagement
 
 // Bone-gradient DR section of presets (only serialized by StudyManager in these checks)
 public sealed class MiragePresetBones { public float fade; public System.Collections.Generic.List<object> items; }
+public sealed class MiragePresetFace { public float fade; public System.Collections.Generic.List<object> items; }

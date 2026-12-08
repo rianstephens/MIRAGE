@@ -119,6 +119,8 @@ namespace UnityEngine
         public static float Floor(float value) => (float)Math.Floor(value);
         public static int Clamp(int value, int a, int b) => Math.Min(b, Math.Max(a, value));
         public static float Clamp(float value, float a, float b) => Math.Min(b, Math.Max(a, value));
+        public static float Clamp01(float value) => Math.Min(1f, Math.Max(0f, value));
+        public static float Exp(float value) => (float)Math.Exp(value);
         public static bool Approximately(float a, float b) => Math.Abs(a - b) < .00001f;
         public static float Pow(float a,float b)=>(float)Math.Pow(a,b);
         public static float Abs(float value)=>Math.Abs(value);
@@ -170,6 +172,7 @@ namespace UnityEngine
         public static RenderTexture active;
         public RenderTextureFormat format;
         public bool enableRandomWrite;
+        public bool sRGB { get; set; }
         public RenderTexture(int w,int h,int depth,RenderTextureFormat format=RenderTextureFormat.ARGB32) { width=w;height=h;this.format=format; }
         public RenderTexture(int w,int h,int depth,RenderTextureFormat format,RenderTextureReadWrite readWrite) : this(w,h,depth,format) { }
         public RenderTexture(int w,int h,int depth,UnityEngine.Experimental.Rendering.GraphicsFormat format) : this(w,h,depth) { }
@@ -195,6 +198,7 @@ namespace UnityEngine
         public int count;
         public ComputeBuffer(int count,int stride) { this.count=count; }
         public void SetData(Array data) { }
+        public void SetData(Array data,int managedStart,int bufferStart,int count) { }
         public void GetData(Array data,int destinationStart=0,int sourceStart=0,int count=0) { }
         public void Dispose() { }
         public void Release() { }
@@ -214,8 +218,8 @@ namespace UnityEngine
         public void SetTexture(int kernel,string name,Texture value) { BoundTextures[kernel + ":" + name] = value; }
         public void Dispatch(int kernel,int x,int y,int z) { Dispatches++; }
     }
-    public static class Resources { public static T Load<T>(string name) where T : Object,new() => new T(); }
-    public class TextAsset : Object { public string text; }
+    public static class Resources { public static T Load<T>(string name) where T : Object,new() => new T(); public static void UnloadAsset(Object asset) { } }
+    public class TextAsset : Object { public string text; public byte[] bytes = new byte[0]; }
     public class Transform : Object
     {
         public GameObject gameObject;
@@ -345,6 +349,10 @@ namespace UnityEngine.Rendering
         public static AsyncGPUReadbackRequest Request(UnityEngine.Texture b,int mip,UnityEngine.TextureFormat format) => new AsyncGPUReadbackRequest();
     }
 }
+namespace Unity.Collections
+{
+    public struct NativeArray<T> { public static void Copy(UnityEngine.Rendering.TestReadback<T> source,int sourceIndex,T[] destination,int destinationIndex,int length) { } }
+}
 namespace Unity.InferenceEngine
 {
     public class ModelAsset : UnityEngine.Object { }
@@ -361,7 +369,7 @@ namespace Unity.InferenceEngine
         public string[] TestOutputDescriptors;
     }
     public class TensorShape { public int[] values; public TensorShape(params int[] values) { this.values=values; } public int this[int index] => values[index]; }
-    public class DynamicTensorShape { public DynamicTensorShape(params int[] values) { } }
+    public class DynamicTensorShape { public DynamicTensorShape(params int[] values) { } public static DynamicTensorShape DynamicOfRank(int rank) => new DynamicTensorShape(); }
     public class Tensor<T> : IDisposable
     {
         public TensorShape shape;
@@ -376,6 +384,7 @@ namespace Unity.InferenceEngine
         public object PeekOutput(int index) => null;
         public object PeekOutput(string name) => null;
         public IEnumerator ScheduleIterable(params object[] inputs) { yield break; }
+        public void Schedule(params object[] inputs) { }
     }
     public struct TextureTransform
     {
@@ -538,7 +547,7 @@ namespace UnityEditor
     [AttributeUsage(AttributeTargets.Method,AllowMultiple=true)]
     public class MenuItem : Attribute { public MenuItem(string path,bool validate=false) { } }
     public static class Selection {public static UnityEngine.GameObject activeGameObject;}
-    public static class EditorApplication {public static bool isPlayingOrWillChangePlaymode,isPlaying;}
+    public static class EditorApplication {public static bool isPlayingOrWillChangePlaymode,isPlaying; public static void Exit(int returnValue) { }}
     public static class Undo
     {
         public static T AddComponent<T>(UnityEngine.GameObject target) where T:new()=>new T();

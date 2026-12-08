@@ -34,6 +34,7 @@ public class ImageCopyPostProcessor : ImagePostProcessor, IEffectHandler
         OutputTexture.enableRandomWrite = true;
         OutputTexture.Create();
         activeShader.SetTexture(kernelHandle, "OutputTexture", OutputTexture);
+        activeShader.SetInt("_OutputIsSrgb", OutputTexture.sRGB ? 1 : 0);
     }
 
     /// <summary>
