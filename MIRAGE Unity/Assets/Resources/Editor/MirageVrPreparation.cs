@@ -8,6 +8,7 @@ using UnityEngine;
 using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.Features;
 using UnityEngine.XR.OpenXR.Features.Interactions;
+using UnityEngine.Assemblies;
 
 /// <summary>
 /// Repeatable preparation of the VR scene for a Meta Quest 3 / 3S over Meta Horizon Link (README, "Meta Quest 3 / 3S passthrough camera").
@@ -193,7 +194,7 @@ public static class MirageVrPreparation
                 (placement.Toggle == null ? " - WARNING: no UIToggleHandler found, the buttons cannot open the panel" : ""));
 
         // 5. Headset runtime settings
-        foreach (var type in AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("OVRManager", false)).Where(t => t != null).Take(1))
+        foreach (var type in CurrentAssemblies.GetLoadedAssemblies().Select(a => a.GetType("OVRManager", false)).Where(t => t != null).Take(1))
         {
             var manager = UnityEngine.Object.FindObjectsByType(type, FindObjectsInactive.Include).FirstOrDefault();
             if (manager == null) { log.Add("WARNING: no OVRManager in the scene (needed for passthrough camera access)"); continue; }
@@ -259,7 +260,7 @@ public static class MirageVrPreparation
         return "OVRPassthroughLayer (underlay) present, off until 'Around: Passthrough' is chosen";
     }
 
-    private static Type FindType(string name) => AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name, false)).FirstOrDefault(t => t != null);
+    private static Type FindType(string name) => CurrentAssemblies.GetLoadedAssemblies().Select(a => a.GetType(name, false)).FirstOrDefault(t => t != null);
 
     private static T One<T>() where T : UnityEngine.Object => All<T>().FirstOrDefault();
 

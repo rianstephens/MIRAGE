@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Serialization;
+using UnityEngine.Assemblies;
 
 /// <summary>What the headset shows besides the DR video (<see cref="HeadsetView"/>)</summary>
 public enum HeadsetViewMode
@@ -76,7 +77,7 @@ public class HeadsetView : MonoBehaviour
     {
         Active = this;
         if (RememberChoice) Load();
-        var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("OVRPassthroughLayer", false)).FirstOrDefault(t => t != null);
+        var type = CurrentAssemblies.GetLoadedAssemblies().Select(a => a.GetType("OVRPassthroughLayer", false)).FirstOrDefault(t => t != null);
         if (type != null) layer = FindAnyObjectByType(type, FindObjectsInactive.Include) as Behaviour;
         // Surfaces created later (the right eye's surface in stereo) copy the mask component and call ConfigureMask
         foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include))
