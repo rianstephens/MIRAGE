@@ -412,6 +412,7 @@ These checks do not replace testing a scene with the real models, recorded video
 Bugs found while building this fork were reported or fixed upstream (status on 2026-12-10: all open):
 
 - [judah4/HSV-Color-Picker-Unity#70](https://github.com/judah4/HSV-Color-Picker-Unity/pull/70): fix `ColorPresets` leaking `OnColorsUpdated` subscriptions.
+- [judah4/HSV-Color-Picker-Unity#71](https://github.com/judah4/HSV-Color-Picker-Unity/pull/71): mark `HSVChangedEvent` and `SliderOnChangeEndEvent` `[Serializable]`, so `onHSVChanged` and the sliders' change-end events show in the Inspector.
 - [hustvl/Moebius#7](https://github.com/hustvl/Moebius/pull/7): keep latents in the model dtype between DDIM steps.
 - [hustvl/Moebius#8](https://github.com/hustvl/Moebius/pull/8): import the FLA teacher only when flash-linear-attention is installed.
 - [aras-p/UnityGaussianSplatting#231](https://github.com/aras-p/UnityGaussianSplatting/pull/231): accept infinite opacity logits in PLY files (`SplatPlyPrepare` covers this locally).
@@ -420,6 +421,9 @@ Bugs found while building this fork were reported or fixed upstream (status on 2
 - Unity Inference Engine 2.6.1, `EinsumToMatMulPass`: see [Known issues](#known-issues).
 - [boxqkrtm/com.unity.ide.cursor#49](https://github.com/boxqkrtm/com.unity.ide.cursor/pull/49): compile on Unity 6.5 and newer, which report the assembly analyzers UAC0005 to UAC0007 as errors. Until it is merged, `Packages/manifest.json` takes the Cursor package (`com.boxqkrtm.ide.cursor`) from the commit of this PR.
 - Unity UI Extensions 3.0.0 does not compile with uGUI 2.6 (Unity 6.6): `UIPrimitiveBase` lacks the new `ILayoutElement.maxWidth` and `maxHeight` ([issue #534](https://github.com/Unity-UI-Extensions/com.unity.uiextensions/issues/534)). The fix is on its `development` branch, so `Packages/manifest.json` takes commit `8110e00` (3.0.1-pre.1) from GitHub. Switch back to the OpenUPM release once 3.0.1 is published.
+- [GlitchEnzo/NuGetForUnity#773](https://github.com/GlitchEnzo/NuGetForUnity/pull/773): use the Unity 6.5+ assembly APIs (UAC0005, UAC0007) for plugin discovery. No effect on MIRAGE, which uses no NuGetForUnity plugins.
+- [varjocom/VarjoUnityXRPlugin#15](https://github.com/varjocom/VarjoUnityXRPlugin/pull/15): fix the AR Foundation 6.7 deprecation warnings in `VarjoSessionSubsystem`.
+- Meta MR Utility Kit 207.0.1: `HighlightsAndShadows.shader` includes URP `Lighting.hlsl` without `Core.hlsl` and fails to compile with URP 17.6 and newer ("unrecognized identifier 'VertexPositionInputs'"). MIRAGE does not use this shader. 210.0.0 has the same include. Not reported yet (the MRUK source is not public).
 
 ## Benchmarks
 Data and instructions are in the `Benchmarks` folder.
