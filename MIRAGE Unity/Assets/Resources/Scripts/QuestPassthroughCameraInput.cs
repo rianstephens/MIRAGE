@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using Mirage.Diagnostics;
 using UnityEngine;
+using UnityEngine.Assemblies;
 using Debug = UnityEngine.Debug;
 
 /// <summary>
@@ -195,7 +196,7 @@ public class QuestPassthroughCameraInput : MonoBehaviour
         pipeline = FindAnyObjectByType<Pipeline>();
         if (Target == null) { Fail("No CameraInput in the scene."); return; }
 
-        Type type = AppDomain.CurrentDomain.GetAssemblies()
+        Type type = CurrentAssemblies.GetLoadedAssemblies()
             .Select(assembly => assembly.GetType(AccessTypeName, false)).FirstOrDefault(found => found != null);
         if (type == null)
         {
@@ -910,7 +911,7 @@ public class QuestPassthroughCameraInput : MonoBehaviour
     }
 
     // ---- reflection helpers (MRUK is an optional dependency) ----
-    private static Type FindTypeByName(string fullName) => AppDomain.CurrentDomain.GetAssemblies()
+    private static Type FindTypeByName(string fullName) => CurrentAssemblies.GetLoadedAssemblies()
         .Select(assembly => assembly.GetType(fullName, false)).FirstOrDefault(found => found != null);
 
     private static MemberInfo Member(Type type, string name) =>

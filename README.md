@@ -47,7 +47,8 @@ The repository contains no model weights, videos or prebuilt installer. You need
 ## Requirements
 
 - Windows PC with an NVIDIA GPU (benchmarks below: RTX 3080 to RTX 5080)
-- [Unity](https://unity.com/download) `6000.6.11f1` (Unity 6.6). The project was upgraded from `6000.2.2f1`, and its assets are now saved in the 6.6 format, so older editors are not supported.
+- [Unity](https://unity.com/download) `6000.7.0f1` (Unity 6.7). The project was upgraded from `6000.2.2f1` through `6000.6.11f1`, and its assets are now saved in the 6.7 format, so older editors are not supported.
+- The Unity module Android Build Support (with OpenJDK and Android SDK & NDK Tools). MIRAGE runs on the PC, but the Meta XR SDK looks for the Android SDK whenever scripts reload and shows an "Android SDK not found" dialog without it.
 - Python 3 with `pip` for exporting the models to ONNX
 - For the headset: Meta Quest 3 or 3S, a Link cable, the Meta Horizon Link PC app (see [Meta Quest 3 / 3S over Link](#meta-quest-3--3s-over-link-vr-scene))
 

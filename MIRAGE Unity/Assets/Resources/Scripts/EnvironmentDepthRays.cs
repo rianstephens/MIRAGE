@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.Assemblies;
 
 /// <summary>
 /// Distances along rays to the real surroundings, from Meta's environment raycasting (MRUK <c>EnvironmentRaycastManager</c>, based
@@ -95,6 +96,6 @@ public sealed class EnvironmentDepthRays
     }
 
     private static Type Find(string[] fullNames) => fullNames
-        .SelectMany(name => AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetType(name, false)))
+        .SelectMany(name => CurrentAssemblies.GetLoadedAssemblies().Select(assembly => assembly.GetType(name, false)))
         .FirstOrDefault(found => found != null);
 }
