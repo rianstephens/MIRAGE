@@ -46,7 +46,7 @@ public static class MoebiusSetupMenu
     {
         if (pipeline == null) return null;
         if (pipeline.ActiveInpaintingModel is T active) return active;
-        T[] candidates = UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+        T[] candidates = UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include)
             .Where(runner => runner.gameObject.scene == pipeline.gameObject.scene).ToArray();
         if (candidates.Length == 1) return candidates[0];
         if (candidates.Length > 1 || required)
@@ -74,7 +74,7 @@ public static class MoebiusSetupMenu
         if (target is MIGANRunner targetMigan) targetMigan.SelectedClasses = classes;
         if (target is MoebiusRunner targetMoebius) targetMoebius.SelectedClasses = classes;
 
-        foreach (InpaintingRunner runner in UnityEngine.Object.FindObjectsByType<InpaintingRunner>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (InpaintingRunner runner in UnityEngine.Object.FindObjectsByType<InpaintingRunner>(FindObjectsInactive.Include))
         {
             if (runner.gameObject.scene != pipeline.gameObject.scene) continue;
             Undo.RecordObject(runner, "Select inpainting backend");

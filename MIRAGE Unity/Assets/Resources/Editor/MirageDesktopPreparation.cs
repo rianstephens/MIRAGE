@@ -46,7 +46,7 @@ public static class MirageDesktopPreparation
         depth.DepthOffset = 0;
         migan.MaximumCropsPerFrame = 1;
         migan.EnableTemporalReuse = false;
-        foreach (var runner in UnityEngine.Object.FindObjectsByType<InpaintingRunner>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var runner in UnityEngine.Object.FindObjectsByType<InpaintingRunner>(FindObjectsInactive.Include))
         {
             if (runner.gameObject.scene != pipeline.gameObject.scene) continue;
             Undo.RecordObject(runner, "Choose live inpainting backend");
@@ -209,7 +209,7 @@ public static class MirageDesktopPreparation
 
     private static T InScene<T>(Pipeline pipeline) where T : MonoBehaviour
     {
-        return UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+        return UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include)
             .FirstOrDefault(item => item.gameObject.scene == pipeline.gameObject.scene);
     }
 

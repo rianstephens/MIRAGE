@@ -20,8 +20,8 @@ public class YOLO3DExecutor : MonoBehaviour
     // Start is called before the first frame update
     void Start()
     {
-        segRunner = FindFirstObjectByType<YOLOSegmentationRunner>();
-        yolo3DRunner = FindFirstObjectByType<YOLO3DRunner>();
+        segRunner = FindAnyObjectByType<YOLOSegmentationRunner>();
+        yolo3DRunner = FindAnyObjectByType<YOLO3DRunner>();
         pipelineTimer = new System.Diagnostics.Stopwatch();
         
         if (!LiveInput)

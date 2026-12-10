@@ -15,21 +15,20 @@ namespace UnityEngine
     }
     public class SerializeField : Attribute { }
     public enum FindObjectsInactive { Include, Exclude }
-    public enum FindObjectsSortMode { None }
     public class Object
     {
         internal static readonly List<Object> Registry = new List<Object>();
         public string name;
         public Object() { Registry.Add(this); }
-        public static T[] FindObjectsByType<T>(FindObjectsSortMode sort) where T : Object => FindObjectsByType<T>(FindObjectsInactive.Exclude, sort);
-        public static T[] FindObjectsByType<T>(FindObjectsInactive inactive, FindObjectsSortMode sort) where T : Object
+        public static T[] FindObjectsByType<T>() where T : Object => FindObjectsByType<T>(FindObjectsInactive.Exclude);
+        public static T[] FindObjectsByType<T>(FindObjectsInactive inactive) where T : Object
         {
             return Registry.OfType<T>().Where(item => !(item is Component component) ||
                 (component.gameObject != null && !component.gameObject.IsAsset && !component.gameObject.Destroyed &&
                  (inactive == FindObjectsInactive.Include || component.gameObject.activeInHierarchy))).ToArray();
         }
-        public static T FindAnyObjectByType<T>() where T : Object => FindObjectsByType<T>(FindObjectsSortMode.None).FirstOrDefault();
-        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => FindObjectsByType<T>(inactive, FindObjectsSortMode.None).FirstOrDefault();
+        public static T FindAnyObjectByType<T>() where T : Object => FindObjectsByType<T>().FirstOrDefault();
+        public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => FindObjectsByType<T>(inactive).FirstOrDefault();
         public static GameObject Instantiate(GameObject prefab, Transform parent)
         {
             var clone = prefab.Factory();

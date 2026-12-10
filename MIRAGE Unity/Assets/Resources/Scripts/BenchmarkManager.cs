@@ -209,7 +209,7 @@ public class BenchmarkManager : MonoBehaviour, IBenchmarkManager
         {
             if (_instance == null)
             {
-                _instance = FindFirstObjectByType<BenchmarkManager>();
+                _instance = FindAnyObjectByType<BenchmarkManager>();
                 if (_instance == null)
                 {
                     GameObject go = new GameObject("BenchmarkManager");

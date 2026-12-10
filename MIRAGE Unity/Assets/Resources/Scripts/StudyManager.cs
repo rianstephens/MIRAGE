@@ -40,7 +40,7 @@ public class StudyManager : MonoBehaviour
     {
         Instance = this;
 
-        modelRunners = FindObjectsByType<ModelRunner>(FindObjectsSortMode.None).ToList();
+        modelRunners = FindObjectsByType<ModelRunner>().ToList();
     }
 
 

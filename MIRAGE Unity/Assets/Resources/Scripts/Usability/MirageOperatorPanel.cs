@@ -265,7 +265,7 @@ namespace Mirage.Usability
         private static PipelineUIHandler GetEffectsUi()
         {
             return PipelineUIHandler.Instance != null ? PipelineUIHandler.Instance :
-                FindObjectsByType<PipelineUIHandler>(FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault();
+                FindObjectsByType<PipelineUIHandler>(FindObjectsInactive.Include).FirstOrDefault();
         }
 
         private void OpenFolder(string path)
@@ -293,7 +293,7 @@ namespace Mirage.Usability
 
         private void SuspendInput()
         {
-            foreach (var module in FindObjectsByType<BaseInputModule>(FindObjectsSortMode.None))
+            foreach (var module in FindObjectsByType<BaseInputModule>())
                 if (module.enabled) { suspendedInput.Add(module); module.enabled = false; }
         }
 

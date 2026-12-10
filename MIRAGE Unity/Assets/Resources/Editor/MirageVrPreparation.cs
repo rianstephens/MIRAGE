@@ -195,7 +195,7 @@ public static class MirageVrPreparation
         // 5. Headset runtime settings
         foreach (var type in AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("OVRManager", false)).Where(t => t != null).Take(1))
         {
-            var manager = UnityEngine.Object.FindObjectsByType(type, FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault();
+            var manager = UnityEngine.Object.FindObjectsByType(type, FindObjectsInactive.Include).FirstOrDefault();
             if (manager == null) { log.Add("WARNING: no OVRManager in the scene (needed for passthrough camera access)"); continue; }
             var serialized = new SerializedObject(manager);
             var passthrough = serialized.FindProperty("isInsightPassthroughEnabled");
@@ -242,7 +242,7 @@ public static class MirageVrPreparation
     {
         Type managerType = FindType("OVRManager"), layerType = FindType("OVRPassthroughLayer");
         if (managerType == null || layerType == null) return "WARNING: Meta XR SDK (OVRManager / OVRPassthroughLayer) not found, no passthrough around the DR video";
-        var manager = UnityEngine.Object.FindObjectsByType(managerType, FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault() as Component;
+        var manager = UnityEngine.Object.FindObjectsByType(managerType, FindObjectsInactive.Include).FirstOrDefault() as Component;
         if (manager == null) return "WARNING: no OVRManager in the scene, no passthrough around the DR video";
         var layer = manager.GetComponent(layerType) as Behaviour;
         if (layer == null)
@@ -264,7 +264,7 @@ public static class MirageVrPreparation
     private static T One<T>() where T : UnityEngine.Object => All<T>().FirstOrDefault();
 
     private static T[] All<T>() where T : UnityEngine.Object =>
-        UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include);
 
     private static void Changed(UnityEngine.Object target)
     {
