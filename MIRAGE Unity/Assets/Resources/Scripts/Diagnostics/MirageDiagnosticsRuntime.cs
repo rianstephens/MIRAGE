@@ -98,7 +98,7 @@ namespace Mirage.Diagnostics
 
         private static void CaptureManifest()
         {
-            var runners = FindObjectsByType<ModelRunner>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            var runners = FindObjectsByType<ModelRunner>(FindObjectsInactive.Include);
             var activePipeline = FindAnyObjectByType<Pipeline>();
             CameraInput source = activePipeline != null && activePipeline.ActiveSourceInput != null ? activePipeline.ActiveSourceInput : CameraInput.Instance;
             var manifest = new

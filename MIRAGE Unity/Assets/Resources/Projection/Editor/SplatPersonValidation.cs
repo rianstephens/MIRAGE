@@ -82,7 +82,7 @@ namespace Mirage.Validation
             try
             {
                 if (!polling) { polling = true; Debug.Log("Splat person: waiting for the file to load"); }
-                foreach (var renderer in Object.FindObjectsByType<GaussianSplatRenderer>(FindObjectsSortMode.None)) renderer.Update();
+                foreach (var renderer in Object.FindObjectsByType<GaussianSplatRenderer>()) renderer.Update();
                 Lifecycle("Update");
                 if (!person.ReadyToRender)
                 {
@@ -342,7 +342,7 @@ namespace Mirage.Validation
             Object.DestroyImmediate(image);
         }
 
-        private static Transform FindPose() => Object.FindObjectsByType<GaussianSplatRenderer>(FindObjectsSortMode.None).First().transform.parent;
+        private static Transform FindPose() => Object.FindObjectsByType<GaussianSplatRenderer>().First().transform.parent;
 
         private static string OutputFolder()
         {
@@ -366,7 +366,7 @@ namespace Mirage.Validation
             {
                 if (person != null) { Lifecycle("OnDisable"); Object.DestroyImmediate(person.gameObject); }
                 if (root != null) Object.DestroyImmediate(root);
-                foreach (var renderer in Object.FindObjectsByType<GaussianSplatRenderer>(FindObjectsSortMode.None))
+                foreach (var renderer in Object.FindObjectsByType<GaussianSplatRenderer>())
                     if (renderer != null) Object.DestroyImmediate(renderer.transform.root.gameObject);
             }
             catch (Exception exception) { message += " (cleanup: " + exception.Message + ")"; }

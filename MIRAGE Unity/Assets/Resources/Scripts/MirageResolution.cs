@@ -97,7 +97,7 @@ public class MirageResolution : MonoBehaviour
         if (!enabled) return; // Awake also runs for a disabled component; disabled = keep the sizes set in the scene
         Active = this;
         if (RememberChoice && Enum.TryParse(PlayerPrefs.GetString(PreferenceKey, ""), out MirageResolutionProfile saved)) Profile = saved;
-        HasQuestCamera = FindObjectsByType<QuestPassthroughCameraInput>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Any(q => q.enabled);
+        HasQuestCamera = FindObjectsByType<QuestPassthroughCameraInput>(FindObjectsInactive.Exclude).Any(q => q.enabled);
         bool wanted = RememberChoice && PlayerPrefs.HasKey(StereoKey) ? PlayerPrefs.GetInt(StereoKey) == 1 : DefaultStereo;
         Stereo = wanted && HasQuestCamera;
         Current = Stereo ? StereoSpec(Get(Profile)) : Get(Profile);
@@ -108,17 +108,17 @@ public class MirageResolution : MonoBehaviour
 
     private void Apply(Spec spec)
     {
-        foreach (var quest in FindObjectsByType<QuestPassthroughCameraInput>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var quest in FindObjectsByType<QuestPassthroughCameraInput>(FindObjectsInactive.Include))
         {
             quest.RequestedResolution = spec.Camera;
             quest.CropToPipelineAspect = true; // no-op when the camera delivers the requested aspect, crops if it picks another size
         }
-        foreach (var input in FindObjectsByType<CameraInput>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var input in FindObjectsByType<CameraInput>(FindObjectsInactive.Include))
         {
             input.RequestedWidth = spec.Camera.x;
             input.RequestedHeight = spec.Camera.y;
         }
-        foreach (var runner in FindObjectsByType<ModelRunner>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var runner in FindObjectsByType<ModelRunner>(FindObjectsInactive.Include))
         {
             if (runner.IsPrepared)
             {
@@ -150,16 +150,16 @@ public class MirageResolution : MonoBehaviour
     /// </summary>
     private void ReplaceOutputTexture(Vector2Int imageSize)
     {
-        foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include))
         {
             var asset = surface.RenderTexture;
             if (asset == null) continue;
             var size = OutputSize(imageSize, asset.width / (float)asset.height);
             if (asset.width == size.x && asset.height == size.y) continue;
             if (output == null) output = CreateOutputTexture(size, asset);
-            foreach (var camera in FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            foreach (var camera in FindObjectsByType<Camera>(FindObjectsInactive.Include))
                 if (camera.targetTexture == asset) camera.targetTexture = output;
-            foreach (var image in FindObjectsByType<RawImage>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            foreach (var image in FindObjectsByType<RawImage>(FindObjectsInactive.Include))
                 if (image.texture == asset) image.texture = output;
             surface.SetRenderTexture(output);
         }

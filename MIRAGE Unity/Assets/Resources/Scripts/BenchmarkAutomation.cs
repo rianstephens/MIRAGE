@@ -64,7 +64,7 @@ public class BenchmarkAutomation : MonoBehaviour
         {
             if (_instance == null)
             {
-                _instance = FindFirstObjectByType<BenchmarkAutomation>();
+                _instance = FindAnyObjectByType<BenchmarkAutomation>();
             }
             return _instance;
         }
@@ -265,7 +265,7 @@ public class BenchmarkAutomation : MonoBehaviour
         videoPlayer = null;
         
         // Try to find BenchmarkManager in the scene
-        BenchmarkManager benchmarkManager = FindFirstObjectByType<BenchmarkManager>();
+        BenchmarkManager benchmarkManager = FindAnyObjectByType<BenchmarkManager>();
         
         if (benchmarkManager != null)
         {
@@ -285,7 +285,7 @@ public class BenchmarkAutomation : MonoBehaviour
         }
         
         // Find VideoPlayer component
-        videoPlayer = FindFirstObjectByType<VideoPlayer>();
+        videoPlayer = FindAnyObjectByType<VideoPlayer>();
         
         if (videoPlayer != null)
         {

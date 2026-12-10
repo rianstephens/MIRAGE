@@ -47,7 +47,7 @@ The repository contains no model weights, videos or prebuilt installer. You need
 ## Requirements
 
 - Windows PC with an NVIDIA GPU (benchmarks below: RTX 3080 to RTX 5080)
-- [Unity](https://unity.com/download) `6000.2.2f1` or a newer Unity 6 stream (6.6 / 6.7 are supported)
+- [Unity](https://unity.com/download) `6000.6.11f1` (Unity 6.6). The project was upgraded from `6000.2.2f1`, and its assets are now saved in the 6.6 format, so older editors are not supported.
 - Python 3 with `pip` for exporting the models to ONNX
 - For the headset: Meta Quest 3 or 3S, a Link cable, the Meta Horizon Link PC app (see [Meta Quest 3 / 3S over Link](#meta-quest-3--3s-over-link-vr-scene))
 
@@ -408,7 +408,7 @@ These checks do not replace testing a scene with the real models, recorded video
 - The managed test assemblies only execute under PowerShell 7 (`pwsh`); Windows PowerShell 5.1 compiles them.
 
 ## Upstream reports
-Bugs found while building this fork were reported or fixed upstream (status on 2026-12-08: all open):
+Bugs found while building this fork were reported or fixed upstream (status on 2026-12-10: all open):
 
 - [judah4/HSV-Color-Picker-Unity#70](https://github.com/judah4/HSV-Color-Picker-Unity/pull/70): fix `ColorPresets` leaking `OnColorsUpdated` subscriptions.
 - [hustvl/Moebius#7](https://github.com/hustvl/Moebius/pull/7): keep latents in the model dtype between DDIM steps.
@@ -417,6 +417,8 @@ Bugs found while building this fork were reported or fixed upstream (status on 2
 - [aras-p/UnityGaussianSplatting#232](https://github.com/aras-p/UnityGaussianSplatting/pull/232): add `GaussianSplatRenderer.RenderSplats` for custom render loops.
 - [oculus-samples/Unity-MRUtilityKitSample#19](https://github.com/oculus-samples/Unity-MRUtilityKitSample/issues/19): MRUK does not connect to OpenXR when the session is not ready at `BeforeSplashScreen` (Editor over Link).
 - Unity Inference Engine 2.6.1, `EinsumToMatMulPass`: see [Known issues](#known-issues).
+- [boxqkrtm/com.unity.ide.cursor#49](https://github.com/boxqkrtm/com.unity.ide.cursor/pull/49): compile on Unity 6.5 and newer, which report the assembly analyzers UAC0005 to UAC0007 as errors. Until it is merged, `Packages/manifest.json` takes the Cursor package (`com.boxqkrtm.ide.cursor`) from the commit of this PR.
+- Unity UI Extensions 3.0.0 does not compile with uGUI 2.6 (Unity 6.6): `UIPrimitiveBase` lacks the new `ILayoutElement.maxWidth` and `maxHeight` ([issue #534](https://github.com/Unity-UI-Extensions/com.unity.uiextensions/issues/534)). The fix is on its `development` branch, so `Packages/manifest.json` takes commit `8110e00` (3.0.1-pre.1) from GitHub. Switch back to the OpenUPM release once 3.0.1 is published.
 
 ## Benchmarks
 Data and instructions are in the `Benchmarks` folder.

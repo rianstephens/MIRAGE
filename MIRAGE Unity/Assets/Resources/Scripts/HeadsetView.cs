@@ -79,7 +79,7 @@ public class HeadsetView : MonoBehaviour
         var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("OVRPassthroughLayer", false)).FirstOrDefault(t => t != null);
         if (type != null) layer = FindAnyObjectByType(type, FindObjectsInactive.Include) as Behaviour;
         // Surfaces created later (the right eye's surface in stereo) copy the mask component and call ConfigureMask
-        foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var surface in FindObjectsByType<VideoProjectionSurface>(FindObjectsInactive.Include))
             if (!surface.TryGetComponent(out PassthroughPatchMask _)) surface.gameObject.AddComponent<PassthroughPatchMask>();
         logSection = () => new
         {

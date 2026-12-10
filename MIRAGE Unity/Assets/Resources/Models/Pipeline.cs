@@ -124,7 +124,7 @@ public class Pipeline : MonoBehaviour
         if (faceModel == null) faceModel = FindAnyObjectByType<FaceRunner>();
         if (inpaintingModel == null)
         {
-            var candidates = FindObjectsByType<InpaintingRunner>(FindObjectsSortMode.None)
+            var candidates = FindObjectsByType<InpaintingRunner>()
                 .Where(r => r.enabled).ToArray();
             if (candidates.Length == 1) inpaintingModel = candidates[0];
             else if (candidates.Length > 1)
@@ -686,7 +686,7 @@ public class Pipeline : MonoBehaviour
     private static T[] DiscoverProcessors<T>(Transform root, Transform[] excludedRoots) where T : MonoBehaviour
     {
         if (root != null) return root.GetComponentsInChildren<T>(false);
-        var discovered = FindObjectsByType<T>(FindObjectsSortMode.None);
+        var discovered = FindObjectsByType<T>();
         if (excludedRoots == null || excludedRoots.Length == 0) return discovered;
         return discovered.Where(item => !excludedRoots.Any(excluded => item.transform != null && item.transform.IsChildOf(excluded))).ToArray();
     }

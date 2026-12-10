@@ -18,7 +18,6 @@ namespace UnityEngine
     public sealed class RangeAttribute : Attribute { public RangeAttribute(float a, float b) { } }
     public sealed class MinAttribute : Attribute { public MinAttribute(float a) { } }
     public sealed class HeaderAttribute : Attribute { public HeaderAttribute(string text) { } }
-    public enum FindObjectsSortMode { None }
     public enum FindObjectsInactive { Include }
     public partial class Object
     {
@@ -27,8 +26,8 @@ namespace UnityEngine
         public Object() { Objects.Add(this); }
         public static T FindAnyObjectByType<T>() where T : Object => Objects.OfType<T>().FirstOrDefault();
         public static T FindAnyObjectByType<T>(FindObjectsInactive inactive) where T : Object => Objects.OfType<T>().FirstOrDefault();
-        public static T[] FindObjectsByType<T>(FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
-        public static T[] FindObjectsByType<T>(FindObjectsInactive inactive,FindObjectsSortMode mode) where T : Object => Objects.OfType<T>().ToArray();
+        public static T[] FindObjectsByType<T>() where T : Object => Objects.OfType<T>().ToArray();
+        public static T[] FindObjectsByType<T>(FindObjectsInactive inactive) where T : Object => Objects.OfType<T>().ToArray();
         public static T Instantiate<T>(T value) where T : Object
         {
             if (value is ComputeShader shader) return (T)(Object)new ComputeShader { name = shader.name };

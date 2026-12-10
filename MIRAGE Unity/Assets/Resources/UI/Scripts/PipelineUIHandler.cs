@@ -172,7 +172,7 @@ public class PipelineUIHandler : MonoBehaviour
 
     private void DiscoverControls()
     {
-        effectHandlers = FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+        effectHandlers = FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include)
             .Where(behaviour => behaviour.gameObject.scene == gameObject.scene && behaviour.gameObject.activeInHierarchy)
             .OfType<IEffectHandler>().ToList();
         segmentationRunner = FindAnyObjectByType<YOLOSegmentationRunner>();
@@ -182,17 +182,17 @@ public class PipelineUIHandler : MonoBehaviour
         depthRunner = FindAnyObjectByType<DepthEstimationRunner>();
         var pipeline = FindAnyObjectByType<Pipeline>();
         inpaintingRunner = pipeline != null ? pipeline.ActiveInpaintingModel :
-            FindObjectsByType<InpaintingRunner>(FindObjectsSortMode.None).FirstOrDefault(runner => runner.enabled);
-        effectSelector = FindObjectsByType<EffectSelectorPanel>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+            FindObjectsByType<InpaintingRunner>().FirstOrDefault(runner => runner.enabled);
+        effectSelector = FindObjectsByType<EffectSelectorPanel>(FindObjectsInactive.Include)
             .FirstOrDefault(selector => selector.gameObject.scene == gameObject.scene);
         if (depth == null)
         {
-            var toggle = FindObjectsByType<DepthToggle>(FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault();
+            var toggle = FindObjectsByType<DepthToggle>(FindObjectsInactive.Include).FirstOrDefault();
             if (toggle != null) depth = toggle.GetComponent<Toggle>();
         }
         if (inpainting == null)
         {
-            var toggle = FindObjectsByType<InpaintingToggle>(FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault();
+            var toggle = FindObjectsByType<InpaintingToggle>(FindObjectsInactive.Include).FirstOrDefault();
             if (toggle != null) inpainting = toggle.GetComponent<Toggle>();
         }
     }
@@ -316,7 +316,7 @@ public class PipelineUIHandler : MonoBehaviour
 
     private void SyncVisibilityState()
     {
-        foreach (var control in FindObjectsByType<UIToggleHandler>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (var control in FindObjectsByType<UIToggleHandler>(FindObjectsInactive.Include))
             for (int i = 0; i < control.OnToggle.GetPersistentEventCount(); i++)
                 if (control.OnToggle.GetPersistentTarget(i) == this) control.value = gameObject.activeSelf;
     }
@@ -540,7 +540,7 @@ public class PipelineUIHandler : MonoBehaviour
                     var effect = Instantiate(EffectPrefab(type), panel.container).GetComponent<EffectPanel>();
                     if (effect == null) throw new InvalidOperationException("Effect panel prefab has no EffectPanel component.");
                     effect.effectType = type;
-                    var button = FindObjectsByType<EffectButton>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+                    var button = FindObjectsByType<EffectButton>(FindObjectsInactive.Include)
                         .FirstOrDefault(candidate => candidate.effectType == type);
                     if (effect.effectName != null) effect.effectName.text = button != null ? button.gameObject.name : type.ToString();
                     if (effect.effectIcon != null && button != null && button.effectIcon != null) effect.effectIcon.sprite = button.effectIcon.sprite;
@@ -652,7 +652,7 @@ public class PipelineUIHandler : MonoBehaviour
                     setting.role == "depth" ? depthRunner : inpaintingRunner;
                 if (runner == null) continue;
                 runner.SetUpdateRate(setting.updateRate);
-                foreach (var control in FindObjectsByType<ModelInferenceSpeedSlider>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+                foreach (var control in FindObjectsByType<ModelInferenceSpeedSlider>(FindObjectsInactive.Include)
                     .Where(control => control.ModelRunner == runner))
                 {
                     var slider = control.GetComponent<Slider>();
