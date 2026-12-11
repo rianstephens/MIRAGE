@@ -423,7 +423,7 @@ Bugs found while building this fork were reported or fixed upstream (status on 2
 - Unity UI Extensions 3.0.0 does not compile with uGUI 2.6 (Unity 6.6): `UIPrimitiveBase` lacks the new `ILayoutElement.maxWidth` and `maxHeight` ([issue #534](https://github.com/Unity-UI-Extensions/com.unity.uiextensions/issues/534)). The fix is on its `development` branch, so `Packages/manifest.json` takes commit `8110e00` (3.0.1-pre.1) from GitHub. Switch back to the OpenUPM release once 3.0.1 is published.
 - [GlitchEnzo/NuGetForUnity#773](https://github.com/GlitchEnzo/NuGetForUnity/pull/773): use the Unity 6.5+ assembly APIs (UAC0005, UAC0007) for plugin discovery. No effect on MIRAGE, which uses no NuGetForUnity plugins.
 - [varjocom/VarjoUnityXRPlugin#15](https://github.com/varjocom/VarjoUnityXRPlugin/pull/15): fix the AR Foundation 6.7 deprecation warnings in `VarjoSessionSubsystem`.
-- Meta MR Utility Kit 207.0.1: `HighlightsAndShadows.shader` includes URP `Lighting.hlsl` without `Core.hlsl` and fails to compile with URP 17.6 and newer ("unrecognized identifier 'VertexPositionInputs'"). MIRAGE does not use this shader. 210.0.0 has the same include. Not reported yet (the MRUK source is not public).
+- [oculus-samples/Unity-MRUtilityKitSample#20](https://github.com/oculus-samples/Unity-MRUtilityKitSample/issues/20): MR Utility Kit 207.0.1 `HighlightsAndShadows.shader` includes URP `Lighting.hlsl` without `Core.hlsl` and fails to compile with URP 17.7 ("unrecognized identifier 'VertexPositionInputs'"). MIRAGE does not use this shader. 210.0.0 has the same include.
 
 ## Benchmarks
 Data and instructions are in the `Benchmarks` folder.
