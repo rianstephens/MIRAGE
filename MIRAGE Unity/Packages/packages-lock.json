@@ -1,13 +1,13 @@
 {
   "dependencies": {
     "com.boxqkrtm.ide.cursor": {
-      "version": "https://github.com/M-Colley/com.unity.ide.cursor.git#38dd44c75ca944ae0723fa7e95e1374950f6041c",
+      "version": "https://github.com/boxqkrtm/com.unity.ide.cursor.git#v2.0.31",
       "depth": 0,
       "source": "git",
       "dependencies": {
         "com.unity.test-framework": "1.1.9"
       },
-      "hash": "38dd44c75ca944ae0723fa7e95e1374950f6041c"
+      "hash": "944564376b5707819473ec85203743ff946b3052"
     },
     "com.github-glitchenzo.nugetforunity": {
       "version": "https://github.com/GlitchEnzo/NuGetForUnity.git?path=/src/NuGetForUnity",
@@ -17,11 +17,11 @@
       "hash": "acc1c7bc9ea34c33b830e40316fca52553878d29"
     },
     "com.judahperez.hsvcolorpicker": {
-      "version": "3.3.0",
+      "version": "https://github.com/judah4/HSV-Color-Picker-Unity.git?path=/Packages/com.judahperez.hsvcolorpicker#v3.3.0",
       "depth": 0,
-      "source": "registry",
+      "source": "git",
       "dependencies": {},
-      "url": "https://package.openupm.com"
+      "hash": "d43f8e382587b3acae00e7f4417e2a33967a4d07"
     },
     "com.meta.xr.mrutilitykit": {
       "version": "207.0.1",

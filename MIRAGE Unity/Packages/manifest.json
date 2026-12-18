@@ -1,8 +1,8 @@
 {
   "dependencies": {
-    "com.boxqkrtm.ide.cursor": "https://github.com/M-Colley/com.unity.ide.cursor.git#38dd44c75ca944ae0723fa7e95e1374950f6041c",
+    "com.boxqkrtm.ide.cursor": "https://github.com/boxqkrtm/com.unity.ide.cursor.git#v2.0.31",
     "com.github-glitchenzo.nugetforunity": "https://github.com/GlitchEnzo/NuGetForUnity.git?path=/src/NuGetForUnity",
-    "com.judahperez.hsvcolorpicker": "3.3.0",
+    "com.judahperez.hsvcolorpicker": "https://github.com/judah4/HSV-Color-Picker-Unity.git?path=/Packages/com.judahperez.hsvcolorpicker#v3.3.0",
     "com.meta.xr.mrutilitykit": "207.0.1",
     "com.meta.xr.sdk.core": "207.0.1",
     "com.unity.2d.sprite": "1.0.0",
@@ -76,7 +76,6 @@
       "name": "package.openupm.com",
       "url": "https://package.openupm.com",
       "scopes": [
-        "com.judahperez.hsvcolorpicker",
         "com.unity.uiextensions"
       ]
     }
