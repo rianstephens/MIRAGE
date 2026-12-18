@@ -77,7 +77,7 @@ namespace Mirage.Validation
                     segmentation[y * width + x] = person ? new Vector2Int(0, 0) : new Vector2Int(-1, -1);
                 }
             var values = new Vector4[Skeleton.BoneCount];
-            for (int b = 0; b < values.Length; b++) values[b] = new Vector4(channels[b * 3], channels[b * 3 + 1], channels[b * 3 + 2], 0);
+            for (int b = 0; b < values.Length; b++) values[b] = new Vector4(channels[b * 3], channels[b * 3 + 1], channels[b * 3 + 2], fade); // per-bone fade, the same for all here
 
             var shader = Resources.Load<ComputeShader>("Models/Pose/BoneDrField");
             int kernel = shader.FindKernel("BuildField");

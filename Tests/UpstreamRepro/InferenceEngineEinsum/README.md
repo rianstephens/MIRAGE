@@ -4,20 +4,27 @@ Minimal Unity project for a bug report to Unity. It needs no model file. MIRAGE 
 
 ## Run
 
-- Editor: open this folder in Unity 6000.2.2f1, then **Repro > Compile Einsum graph**. The Console shows the exception.
-- Batch: `Unity -batchmode -nographics -projectPath <this folder> -executeMethod EinsumCompileRepro.RunBatch -logFile -`. Exit code 1 means the bug reproduced.
+- Editor: open this folder in Unity 6000.3.29f1, then **Repro > Compile Einsum graph**. The Console shows the exception.
+- Batch: `Unity -batchmode -nographics -projectPath <this folder> -executeMethod EinsumCompileRepro.RunBatch -logFile -`. Exit code 1 and an `[EINSUM-REPRO] Einsum ij,jk->ik: FunctionalGraph.Compile threw` line mean the bug reproduced. Exit code 1 without `[EINSUM-REPRO]` lines means the project did not compile.
 
-## Submit
+## Tested (2026-12-11, Windows 11, com.unity.ai.inference 2.6.1, the latest on the registry)
 
-Open the project in the editor and use **Help > Report a Bug**. The Bug Reporter attaches the project. Paste the text below.
+| Editor | Result |
+|---|---|
+| 6000.2.2f1 | Package Manager cannot install the package: `com.unity.ai.inference: Malformed tarball: The name of a file entry is empty` (same for `com.unity.dt.app-ui`). The script does not compile and the Repro menu is missing. |
+| 6000.3.29f1 | Reproduces. MatMul control prints `1, 2, 3, 6, 4, 5, 6, 15`; Einsum throws `NullReferenceException` at `EinsumToMatMulPass.cs:238`. |
+| 6000.6.11f1 | Reproduces, same output. |
+| 6000.7.0f1 | Reproduces, same output. |
 
-**Status:** submitted through the Unity Bug Reporter (6000.2.2f1) on 2026-12-08. Case number: pending.
+## Status
+
+Case **IN-163064**, submitted through the Unity Bug Reporter from 6000.2.2f1 on 2026-12-08. On 2026-12-11 Unity QA closed it as not reproducible and asked for exact steps and a video. The project as submitted pinned 6000.2.2f1, where the package does not install (table above). The project now pins 6000.3.29f1. Reply on the case with the steps below, the zipped project and a screen recording; the case reopens on reply.
 
 ## Bug report
 
 **Title:** FunctionalGraph.Compile throws NullReferenceException in EinsumToMatMulPass for a two-operand Einsum
 
-**Package:** com.unity.ai.inference 2.6.1. **Editor:** 6000.2.2f1, Windows 11.
+**Package:** com.unity.ai.inference 2.6.1. **Editor:** 6000.3.29f1, 6000.6.11f1, 6000.7.0f1, Windows 11.
 
 **Description:** `FunctionalGraph.Compile` throws a `NullReferenceException` when the graph contains a two-operand `Functional.Einsum`. The example from the `Functional.Einsum` documentation (`"ij,jk->ik"`) is enough. The same product with `Functional.MatMul` compiles and runs. Models imported from ONNX that contain Einsum layers (for example the ViT encoder of Depth Anything 3) fail the same way when they are embedded in a `FunctionalGraph` with `Functional.Forward`. `ModelLoader.Load` alone works.
 

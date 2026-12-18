@@ -12,3 +12,10 @@ MIRAGE Unity/Assets/Resources/DevAgentSettings.asset.meta
 # Gaussian splat scans of people are personal data: kept local, never committed (README, Gaussian splat person)
 MIRAGE Unity/Assets/StreamingAssets/Splats/
 MIRAGE Unity/Assets/StreamingAssets/Splats.meta
+
+# Preference BO service: virtual environment and session logs (participant choices; publish them deliberately, anonymised)
+PreferenceBO/.venv/
+PreferenceBO/logs/
+PreferenceBO/**/__pycache__/
+PreferenceBO/.pytest_cache/
+PreferenceBO/.ruff_cache/

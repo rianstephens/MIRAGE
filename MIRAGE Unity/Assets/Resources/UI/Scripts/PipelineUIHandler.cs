@@ -394,6 +394,20 @@ public class PipelineUIHandler : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// Replaces the effect setup with bone DR only (no class, body part or face DR); layers and model update rates are kept. Applied like a
+    /// loaded preset and remembered as the last preset only with <paramref name="remember"/>. Used by the preference study
+    /// (<see cref="PreferenceStudy"/>), whose per-person DR replaces these bone values for every person.
+    /// </summary>
+    public bool ApplyBoneDr(string name, MiragePresetBones bones, bool remember)
+    {
+        if (!Ready()) return false;
+        var preset = EmptyPreset(name);
+        preset.bones = bones;
+        SetModelFlags(preset);
+        return TryApplyPreset(preset, remember);
+    }
+
     /// <summary>Removes every effect card (no DR); layers and model update rates are kept. Applied and remembered like a loaded preset.</summary>
     public bool ResetDr()
     {

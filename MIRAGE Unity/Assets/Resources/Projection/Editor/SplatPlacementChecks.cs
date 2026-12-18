@@ -8,16 +8,18 @@ namespace Mirage.Validation
     ///  2. Rays from the head hit the cylinder's front at distance - radius, miss it beside and above, and start-inside rays are ignored.
     ///  3. A ray looking down onto the cylinder hits its top.
     ///  4. The frustum from the corner rays projects those rays to the image corners and the optical axis to the principal point.
+    ///  5. A controller ray meets the floor where expected, upward, too far and below-floor rays are rejected, and the yaw faces the head.
     /// </summary>
     public static class SplatPlacementChecks
     {
         public static string Run()
         {
             CheckInFront();
+            CheckFloorHit();
             CheckCylinder();
             CheckFrustum();
             CheckGridDistances();
-            return "PASS splat placement: floor point in front of the head facing it, cylinder stand-in distances, frustum from corner rays, " +
+            return "PASS splat placement: floor point in front of the head facing it, controller ray to floor point, cylinder stand-in distances, frustum from corner rays, " +
                    "nearest splat centre per grid vertex";
         }
 
@@ -34,6 +36,24 @@ namespace Mirage.Validation
                 Check(Near(Math.Sin(y), -Math.Sin(a)) && Near(Math.Cos(y), -Math.Cos(a)), $"front faces the head at {degrees} deg (yaw {yaw})");
             }
             Check(!SplatPlacement.InFront(0f, 0f, 0f, 0f, 2f, out float sx, out float sz, out _) && sx == 0f && sz == 2f, "straight down falls back to +z");
+        }
+
+        private static void CheckFloorHit()
+        {
+            // From 1.5 m above the floor (y = 0.2) at 45 deg down along +x: hits 1.3 m ahead
+            float d = (float)Math.Sqrt(0.5);
+            Check(SplatPlacement.FloorHit(1f, 1.5f, -2f, d, -d, 0f, 0.2f, 8f, out float x, out float z) && Near(x, 2.3) && Near(z, -2.0),
+                  $"floor hit {x}, {z}");
+            Check(!SplatPlacement.FloorHit(0f, 1.5f, 0f, d, d, 0f, 0f, 8f, out _, out _), "upward ray rejected");
+            Check(!SplatPlacement.FloorHit(0f, 1.5f, 0f, 1f, -0.01f, 0f, 0f, 8f, out _, out _), "floor point beyond the limit rejected");
+            Check(!SplatPlacement.FloorHit(0f, -0.1f, 0f, 0f, -1f, 0f, 0f, 8f, out _, out _), "ray from below the floor rejected");
+            for (int degrees = 0; degrees < 360; degrees += 30)
+            {
+                double a = degrees * Math.PI / 180.0;
+                float yaw = SplatPlacement.FacingYaw(1f, 1f, 1f + (float)Math.Sin(a), 1f + (float)Math.Cos(a));
+                double y = yaw * Math.PI / 180.0;
+                Check(Near(Math.Sin(y), Math.Sin(a)) && Near(Math.Cos(y), Math.Cos(a)), $"faces the head at {degrees} deg (yaw {yaw})");
+            }
         }
 
         private static void CheckGridDistances()

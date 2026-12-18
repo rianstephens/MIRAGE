@@ -1,0 +1,26 @@
+[project]
+name = "mirage-pbo"
+version = "0.1.0"
+description = "Preferential Bayesian optimisation of MIRAGE person DR parameters from pairwise choices (BoTorch PairwiseGP + EUBO)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "botorch>=0.18.1",
+    "torch>=2.15.0",
+]
+
+[project.scripts]
+mirage-pbo = "mirage_pbo.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120

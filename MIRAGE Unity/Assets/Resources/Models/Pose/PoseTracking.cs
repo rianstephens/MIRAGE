@@ -66,6 +66,9 @@ public sealed class PoseTrack
     public float X1, Y1, X2, Y2;
     /// <summary>Smoothed 17 x (x, y, visibility)</summary>
     public readonly float[] Keypoints = new float[Skeleton.KeypointValues];
+    /// <summary>Measured hand and foot ends (<see cref="Skeleton.EndValues"/>, same pixels as <see cref="Keypoints"/>), set by
+    /// <see cref="WholeBodyRunner"/>; weight 0 = not measured (the hand and foot bones follow the forearms and shins)</summary>
+    public readonly float[] LimbEnds = new float[Skeleton.EndValues];
     /// <summary>Frames since the pose model last saw this person</summary>
     public int Missed;
     /// <summary>1 while seen, decays while missed; scales the bone DR so it fades out instead of switching off</summary>

@@ -7,7 +7,7 @@ namespace Mirage.Validation
 {
     /// <summary>
     /// Checks of <see cref="RandomDr"/> without Unity (Tests/Validate-PresetsUi.ps1; also MIRAGE > Validate > Random DR checks):
-    ///  1. 58 parameters are drawn (opacity, blur, fades) over 7 regions; p = 0 applies none, p = 1 applies all; no outline at any p.
+    ///  1. 66 parameters are drawn (opacity, blur, fades) over 7 regions; p = 0 applies none, p = 1 applies all; no outline at any p.
     ///  2. Levels lie on their steps and ranges (opacity, blur 0.01-1 by 0.01; fade 0.1-1 by 0.001) and survive the
     ///     quantization of the UI sets (RegionDr, BoneDrSet, FaceDrSet).
     ///  3. A seed gives one allocation; raising p only adds parameters with the same levels; missing models do not change the levels of
@@ -18,12 +18,12 @@ namespace Mirage.Validation
     {
         public static string Run()
         {
-            Check(RandomDr.SpaceSize == 58 && RandomDr.Regions.Count() == 7, "the random draw must have 58 parameters over 7 regions");
+            Check(RandomDr.SpaceSize == 66 && RandomDr.Regions.Count() == 7, "the random draw must have 66 parameters over 7 regions");
             var none = RandomDr.Draw(7, 0f);
-            Check(none.Applied == 0 && none.Parameters == 58 && none.Regions.Count == 0 && none.Bones == null && none.Face == null, "p = 0 must apply nothing");
+            Check(none.Applied == 0 && none.Parameters == 66 && none.Regions.Count == 0 && none.Bones == null && none.Face == null, "p = 0 must apply nothing");
             var all = RandomDr.Draw(7, 1f);
-            Check(all.Applied == 58 && all.Regions.Count == 7 && all.Bones.items.Count == Skeleton.BoneNames.Length &&
-                  all.Face.items.Count == FaceRegions.RegionNames.Length, "p = 1 must apply all 58 parameters");
+            Check(all.Applied == 66 && all.Regions.Count == 7 && all.Bones.items.Count == Skeleton.BoneNames.Length &&
+                  all.Face.items.Count == FaceRegions.RegionNames.Length, "p = 1 must apply all 66 parameters");
 
             var strengths = all.Bones.items.SelectMany(b => new[] { b.opacity, b.blur }).Concat(all.Face.items.SelectMany(f => new[] { f.opacity, f.blur })).ToList();
             var outlines = all.Bones.items.Select(b => b.outline).Concat(all.Face.items.Select(f => f.outline)).ToList();
@@ -77,7 +77,7 @@ namespace Mirage.Validation
             double rate = applied / (double)parameters, mean = strengthSum / strengthCount;
             Check(Math.Abs(rate - 0.5) < 0.01 && Math.Abs(mean - 0.505) < 0.015,
                   $"p = 0.5 applied {rate:0.000} of the parameters, mean strength {mean:0.000} (expected 0.5, 0.505)");
-            return $"PASS random DR: 58 parameters, no outlines, levels on their steps and ranges, one allocation per seed, monotone in p, " +
+            return $"PASS random DR: 66 parameters, no outlines, levels on their steps and ranges, one allocation per seed, monotone in p, " +
                    $"missing models keep the other levels, p = 0.5 over 400 seeds: {rate:0.000} applied, mean strength {mean:0.000}";
         }
 

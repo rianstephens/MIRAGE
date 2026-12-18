@@ -11,9 +11,12 @@ using UnityEngine.UI;
 ///  - Eyes: Mono (one camera, both eyes see its image) or Stereo (both cameras, one image per eye, twice the image and per-person work;
 ///    <see cref="MirageResolution.RequestStereo"/>). Like the resolution, the choice reloads the scene and keeps the DR settings.
 ///  - Splat: Off / On / Move here for the Gaussian splat person (<see cref="SplatPerson"/>), a virtual person on the floor in front of
-///    the viewer that goes through the same pipeline as physical people; switched immediately, with its status on the left.
+///    the viewer that goes through the same pipeline as physical people; switched immediately, with its status on the left. Move here puts it
+///    in front of the viewer; Floor switches the placement mode, in which a controller trigger on the floor puts the person (pair) there.
 ///  - DR: Random applies a random allocation of the person DR space without outlines (<see cref="RandomDr"/>, each parameter applied with probability
 ///    <see cref="RandomDrProbability"/>, levels uniform), Reset removes all effect cards; the seed and the number of applied parameters on the left.
+///  - Preference BO: Start / Stop of the preference study (<see cref="PreferenceStudy"/>: two splat persons with different DR, the
+///    participant chooses with X or A), with its trial and the persons matched to each option on the left.
 ///  - A live thumbnail of the raw headset camera image and the camera status, to see whether the camera delivers images
 ///    (e.g. after switching to passthrough over Link).
 /// The box is as wide as the settings panel and has two columns. On the PC screen it shrinks (down to <see cref="MinScale"/>)
@@ -21,7 +24,7 @@ using UnityEngine.UI;
 /// </summary>
 public class ResolutionPanel : MonoBehaviour
 {
-    private const float Height = 102f, Thumbnail = 44f, Gap = 4f;
+    private const float Height = 119f, Thumbnail = 44f, Gap = 4f;
     /// <summary>Share of the width for the left column (resolution, patch margin and fade); the right one has view and settings</summary>
     private const float Split = 0.45f;
     /// <summary>Smallest scale of the box on the PC screen before it moves up over the settings panel</summary>
@@ -33,11 +36,11 @@ public class ResolutionPanel : MonoBehaviour
     /// <summary>Probability that the Random button applies each DR parameter</summary>
     [Range(0f, 1f)] public float RandomDrProbability = RandomDr.DefaultProbability;
 
-    private TMP_Text status, cameraStatus, marginLabel, featherLabel, splatLabel, drLabel;
+    private TMP_Text status, cameraStatus, marginLabel, featherLabel, splatLabel, drLabel, boLabel;
     private RawImage cameraImage;
     private readonly Image[] resolutionButtons = new Image[4];
     private readonly Image[] viewButtons = new Image[3];
-    private Image screenButton, headsetButton, monoButton, stereoButton, splatOffButton, splatOnButton;
+    private Image screenButton, headsetButton, monoButton, stereoButton, splatOffButton, splatOnButton, splatFloorButton;
     private RectTransform box;
     private Canvas canvas;
     private readonly Vector3[] panelCorners = new Vector3[4];
@@ -104,6 +107,7 @@ public class ResolutionPanel : MonoBehaviour
         splatOffButton = AddButton(splatRow, "Off", () => ChooseSplat(false));
         splatOnButton = AddButton(splatRow, "On", () => ChooseSplat(true));
         AddButton(splatRow, "Move here", MoveSplat);
+        splatFloorButton = AddButton(splatRow, "Floor", ToggleFloorPlacement);
         var drStatusRow = Row("DR status", root, -85f, 0f, Split, left, inner);
         drLabel = AddLabel(drStatusRow, "DR: as set in the settings panel");
         drLabel.enableAutoSizing = true;
@@ -114,6 +118,16 @@ public class ResolutionPanel : MonoBehaviour
         AddLabel(drRow, "DR:");
         AddButton(drRow, "Random", RandomizeDr);
         AddButton(drRow, "Reset", ResetDr);
+        var boStatusRow = Row("Preference BO status", root, -102f, 0f, Split, left, inner);
+        boLabel = AddLabel(boStatusRow, "");
+        boLabel.enableAutoSizing = true;
+        boLabel.fontSizeMin = 4f;
+        boLabel.fontSizeMax = 8f;
+        boLabel.textWrappingMode = TextWrappingModes.NoWrap;
+        var boRow = Row("Preference BO", root, -102f, Split, 1f, inner, right);
+        AddLabel(boRow, "Pref. BO:");
+        AddButton(boRow, "Start", StartPreferenceStudy);
+        AddButton(boRow, "Stop", StopPreferenceStudy);
 
         // Raw headset camera image (before MIRAGE), with its status underneath
         var thumbnail = Rect("Camera", root, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(Thumbnail, Thumbnail * 0.75f));
@@ -263,8 +277,20 @@ public class ResolutionPanel : MonoBehaviour
     {
         var splat = SplatPerson.Active;
         if (splat == null) { ShowNotice("The splat person needs the Quest camera input (VR scene)"); return; }
+        splat.ClearFloorPlacement();
         if (!splat.Visible) splat.SetVisible(true);
         else splat.Place();
+    }
+
+    /// <summary>Placement mode: while on, a trigger press with a controller pointing at the floor puts the splat person (pair) there</summary>
+    private void ToggleFloorPlacement()
+    {
+        var splat = SplatPerson.Active;
+        if (splat == null) { ShowNotice("The splat person needs the Quest camera input (VR scene)"); return; }
+        splat.PlacingOnFloor = !splat.PlacingOnFloor;
+        if (splat.PlacingOnFloor && !splat.Visible) splat.SetVisible(true);
+        ShowNotice(splat.PlacingOnFloor ? "Point a controller at the floor and pull the trigger to place the splat person. Floor again to finish."
+                                        : "Floor placement finished");
     }
 
     /// <summary>Applies a random allocation of the person DR space with a new seed (logged, and kept as the preset name)</summary>
@@ -284,6 +310,17 @@ public class ResolutionPanel : MonoBehaviour
         if (ui == null) { ShowNotice("No settings panel in this scene"); return; }
         if (ui.ResetDr()) drLabel.text = "DR: none";
         else ShowNotice("DR not reset: " + ui.LastPresetError);
+    }
+
+    private void StartPreferenceStudy()
+    {
+        if (SplatPerson.Active == null) { ShowNotice("The preference study needs the splat person (Quest camera input, VR scene)"); return; }
+        PreferenceStudy.Ensure().Begin();
+    }
+
+    private void StopPreferenceStudy()
+    {
+        if (PreferenceStudy.Active != null) PreferenceStudy.Active.End();
     }
 
     private void ShowNotice(string text)
@@ -337,6 +374,8 @@ public class ResolutionPanel : MonoBehaviour
             : active != null ? $"Resolution {active.Profile}{(active.Stereo ? " stereo" : "")}: {MirageResolution.Describe(active.Current)} | {fps:0.0} fps, {latency}"
             : $"{fps:0.0} fps, {latency}";
 
+        if (boLabel != null) boLabel.text = PreferenceStudy.Active != null ? PreferenceStudy.Active.StatusLine : "BO: idle";
+
         var view = HeadsetView.Active;
         var mode = view != null ? view.EffectiveMode : HeadsetViewMode.Black;
         for (int i = 0; i < viewButtons.Length; i++) viewButtons[i].color = (int)mode == i ? ActiveColor : IdleColor;
@@ -352,6 +391,7 @@ public class ResolutionPanel : MonoBehaviour
         bool splatOn = splat != null && splat.Visible;
         splatOffButton.color = splatOn ? IdleColor : ActiveColor;
         splatOnButton.color = splatOn ? ActiveColor : IdleColor;
+        splatFloorButton.color = SplatPerson.Active != null && SplatPerson.Active.PlacingOnFloor ? ActiveColor : IdleColor;
         splatLabel.text = "Splat person: " + (splat != null ? splat.Status : "Quest camera input only");
 
         var input = CameraInput.Instance;

@@ -55,6 +55,13 @@ public static class XRControllerInput
         return device.TryGetFeatureValue(CommonUsages.trigger, out float value) && value > 0.6f;
     }
 
+    /// <summary>Primary face button of the given controller pressed: X on the left controller, A on the right one</summary>
+    public static bool PrimaryButton(XRNode node)
+    {
+        var device = InputDevices.GetDeviceAtXRNode(node);
+        return device.isValid && device.TryGetFeatureValue(CommonUsages.primaryButton, out bool pressed) && pressed;
+    }
+
     /// <summary>Open/close button: B on the right controller or the menu button (☰) on the left controller</summary>
     public static bool MenuButton()
     {

@@ -17,6 +17,7 @@ $sources = @(
     (Join-Path $runtimeRoot 'Models/Pose/Skeleton.cs'),
     (Join-Path $runtimeRoot 'Models/Pose/PoseTracking.cs'),
     (Join-Path $runtimeRoot 'Models/Pose/PoseRunner.cs'),
+    (Join-Path $runtimeRoot 'Models/Pose/WholeBodyRunner.cs'),
     (Join-Path $runtimeRoot 'Models/Face/FaceRegions.cs'),
     (Join-Path $runtimeRoot 'Models/Face/FaceTracking.cs'),
     (Join-Path $runtimeRoot 'Models/Face/FaceRunner.cs'),

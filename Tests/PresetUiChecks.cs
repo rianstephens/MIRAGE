@@ -244,7 +244,7 @@ public static class PresetUiChecks
         Fixture fixture = Setup(directory, true, true, true);
         Check(fixture.Ui.ApplyRandomDr(11, 1f, out RandomDr.Allocation drawn), fixture.Ui.LastPresetError);
         var cards = Cards(fixture.Ui);
-        Check(drawn.Applied == 58 && cards.Count == 9 && cards.Count(card => card.Dr != null) == 7 && fixture.Ui.ActivePresetName == "Random DR 11",
+        Check(drawn.Applied == 66 && cards.Count == 9 && cards.Count(card => card.Dr != null) == 7 && fixture.Ui.ActivePresetName == "Random DR 11",
               "Random DR must show 7 region cards, the bone card and the face card");
         Check(Mirage.Validation.RandomDrChecks.Json(cards.Single(card => card.BoneDr != null).BoneDr.ToPreset()) == Mirage.Validation.RandomDrChecks.Json(drawn.Bones), "The bone card does not show the drawn levels");
         Check(fixture.Pose.IsEnabled && fixture.Face.IsEnabled && fixture.Inpainting.IsEnabled && fixture.Removal.Values.Any(setting => setting.ClassID == BodyParts.PersonClassId),

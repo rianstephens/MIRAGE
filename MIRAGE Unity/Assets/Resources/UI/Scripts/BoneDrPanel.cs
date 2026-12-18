@@ -15,9 +15,11 @@ public class BoneDrPanel : GradientDrPanel
     private static readonly Vector2 LeftShoulder = new Vector2(0.64f, 0.77f), RightShoulder = new Vector2(0.36f, 0.77f);
     private static readonly Vector2 LeftElbow = new Vector2(0.75f, 0.60f), RightElbow = new Vector2(0.25f, 0.60f);
     private static readonly Vector2 LeftWrist = new Vector2(0.82f, 0.44f), RightWrist = new Vector2(0.18f, 0.44f);
+    private static readonly Vector2 LeftHandEnd = new Vector2(0.86f, 0.35f), RightHandEnd = new Vector2(0.14f, 0.35f);
     private static readonly Vector2 LeftHip = new Vector2(0.59f, 0.47f), RightHip = new Vector2(0.41f, 0.47f);
     private static readonly Vector2 LeftKnee = new Vector2(0.61f, 0.26f), RightKnee = new Vector2(0.39f, 0.26f);
-    private static readonly Vector2 LeftAnkle = new Vector2(0.62f, 0.05f), RightAnkle = new Vector2(0.38f, 0.05f);
+    private static readonly Vector2 LeftAnkle = new Vector2(0.62f, 0.09f), RightAnkle = new Vector2(0.38f, 0.09f);
+    private static readonly Vector2 LeftToes = new Vector2(0.68f, 0.02f), RightToes = new Vector2(0.32f, 0.02f);
 
     private readonly Image[] bones = new Image[Skeleton.BoneCount];
     private readonly Outline[] highlights = new Outline[Skeleton.BoneCount];
@@ -52,10 +54,14 @@ public class BoneDrPanel : GradientDrPanel
         Limb(Skeleton.RightUpperArm, RightShoulder, RightElbow);
         Limb(Skeleton.LeftForearm, LeftElbow, LeftWrist);
         Limb(Skeleton.RightForearm, RightElbow, RightWrist);
+        Limb(Skeleton.LeftHand, LeftWrist, LeftHandEnd);
+        Limb(Skeleton.RightHand, RightWrist, RightHandEnd);
         Limb(Skeleton.LeftThigh, LeftHip, LeftKnee);
         Limb(Skeleton.RightThigh, RightHip, RightKnee);
         Limb(Skeleton.LeftShin, LeftKnee, LeftAnkle);
         Limb(Skeleton.RightShin, RightKnee, RightAnkle);
+        Limb(Skeleton.LeftFoot, LeftAnkle, LeftToes);
+        Limb(Skeleton.RightFoot, RightAnkle, RightToes);
 
         // Person's left / right (the figure faces the viewer)
         FigureLabel("R", new Vector2(0.1f, 0.06f));
