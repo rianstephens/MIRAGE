@@ -16,10 +16,11 @@ namespace Mirage.Validation
         {
             CheckInFront();
             CheckFloorHit();
+            CheckLabelAbove();
             CheckCylinder();
             CheckFrustum();
             CheckGridDistances();
-            return "PASS splat placement: floor point in front of the head facing it, controller ray to floor point, cylinder stand-in distances, frustum from corner rays, " +
+            return "PASS splat placement: floor point in front of the head facing it, controller ray to floor point, label above the head, cylinder stand-in distances, frustum from corner rays, " +
                    "nearest splat centre per grid vertex";
         }
 
@@ -53,6 +54,18 @@ namespace Mirage.Validation
                 float yaw = SplatPlacement.FacingYaw(1f, 1f, 1f + (float)Math.Sin(a), 1f + (float)Math.Cos(a));
                 double y = yaw * Math.PI / 180.0;
                 Check(Near(Math.Sin(y), Math.Sin(a)) && Near(Math.Cos(y), Math.Cos(a)), $"faces the head at {degrees} deg (yaw {yaw})");
+            }
+        }
+
+        private static void CheckLabelAbove()
+        {
+            foreach (float distance in new[] { 0.2f, 1f, 2.5f, 6f })
+            foreach (float height in new[] { 1.5f, 1.9f })
+            {
+                float centre = SplatPlacement.LabelAbove(height, distance, 0.176f, 0.15f, out float scale);
+                float half = 0.5f * 0.176f * scale;
+                Check(Near(centre - half, height + 0.15), $"bottom edge 0.15 m above the head at {distance} m (person {height} m)");
+                Check(Near(scale, Math.Max(distance, 0.5)), $"angular size kept at {distance} m");
             }
         }
 
