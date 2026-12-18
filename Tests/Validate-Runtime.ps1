@@ -11,6 +11,8 @@ $sources = @(
     (Join-Path $runtimeRoot 'Models/DepthEstimationRunner.cs'),
     (Join-Path $runtimeRoot 'Models/InpaintingRunner.cs'),
     (Join-Path $runtimeRoot 'Models/DepthAnthing/DepthAnythingRunner.cs'),
+    (Join-Path $runtimeRoot 'Models/CoroutineFlattener.cs'),
+    (Join-Path $runtimeRoot 'Models/YOLO/CandidateSelector.cs'),
     (Join-Path $runtimeRoot 'Models/YOLO/YOLORunner.cs'),
     (Join-Path $runtimeRoot 'Models/SCHP/BodyParts.cs'),
     (Join-Path $runtimeRoot 'Models/SCHP/PartParsingRunner.cs'),

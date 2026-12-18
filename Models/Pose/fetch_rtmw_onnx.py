@@ -25,12 +25,15 @@ Steps:
  3. Runs onnxruntime on the person in test.jpg and on random input; prints the hand and foot ends that MIRAGE computes
     (Skeleton.HandEnd, Skeleton.FootEnd), draws the keypoints to <work>/rtmw_check.png and writes them to <work>/rtmw_reference.json
     for the Unity check (MIRAGE > Validate > Whole-body keypoints).
+ 4. Runs split_rtmw_convs.py on the copy (split-K of the head's 7x7 convolutions for the Unity GPU backend).
 """
 
 import argparse
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -48,7 +51,9 @@ MEAN = np.array([123.675, 116.28, 103.53], np.float32)
 STD = np.array([58.395, 57.12, 57.375], np.float32)
 FEET, LEFT_HAND, RIGHT_HAND = 17, 91, 112
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_OUT = REPO / "MIRAGE Unity/Assets/Resources/Models/Pose/rtmw-m_wholebody_256x192.onnx"
+DEFAULT_OUT = (
+    REPO / "MIRAGE Unity/Assets/Resources/Models/Pose/rtmw-m_wholebody_256x192.onnx"
+)
 TEST_IMAGE = REPO / "MIRAGE Unity/Assets/Resources/Videos/test.jpg"
 
 
@@ -145,11 +150,15 @@ def check(path: Path, work: Path):
     patch, (cx, cy, cw) = crop(image, (0, 0, w, h))
     points, score = run(patch)
     s = cw / WIDTH
-    image_points = np.stack([(points[:, 0] - WIDTH / 2) * s + cx, (points[:, 1] - HEIGHT / 2) * s + cy], -1)
+    image_points = np.stack(
+        [(points[:, 0] - WIDTH / 2) * s + cx, (points[:, 1] - HEIGHT / 2) * s + cy], -1
+    )
     view = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
     # Keypoints used by MIRAGE in WholeBodyRunner order: 6 foot points (17-22), then 42 hand points (91-132)
     used = np.r_[FEET : FEET + 6, LEFT_HAND : RIGHT_HAND + 21]
-    ok = bool(np.isfinite(points).all()) and float(random_score[used].mean()) < float(score[used].mean())
+    ok = bool(np.isfinite(points).all()) and float(random_score[used].mean()) < float(
+        score[used].mean()
+    )
     ends = []
     limbs = (
         ("left hand", LEFT_HAND, 21, 9),
@@ -165,18 +174,35 @@ def check(path: Path, work: Path):
             f"joint {image_points[joint].round(1)}, end {None if end is None else end.round(1)}"
         )
         ends.append(
-            [*image_points[joint].round(3).tolist(), *(end.round(3).tolist() if end is not None else [0.0, 0.0])]
+            [
+                *image_points[joint].round(3).tolist(),
+                *(end.round(3).tolist() if end is not None else [0.0, 0.0]),
+            ]
         )
         for x, y in lp.astype(int):
-            cv2.circle(view, (int(x), int(y)), 2, (0, 255, 0) if "left" in label else (255, 0, 0), -1)
+            cv2.circle(
+                view,
+                (int(x), int(y)),
+                2,
+                (0, 255, 0) if "left" in label else (255, 0, 0),
+                -1,
+            )
         if end is not None:
-            cv2.line(view, tuple(image_points[joint].astype(int)), tuple(end.astype(int)), (0, 0, 255), 2)
+            cv2.line(
+                view,
+                tuple(image_points[joint].astype(int)),
+                tuple(end.astype(int)),
+                (0, 0, 255),
+                2,
+            )
     # Reference for the Unity check (WholeBodyGpuValidation), image pixels of the whole-image box:
     # per limb (left hand, right hand, left foot, right foot) the body joint x, y and the bone end; the 48 used keypoints x, y, score
     reference = {
         "box": [0, 0, w, h],
         "ends": ends,
-        "points": np.concatenate([image_points[used], score[used, None]], 1).round(3).tolist(),
+        "points": np.concatenate([image_points[used], score[used, None]], 1)
+        .round(3)
+        .tolist(),
     }
     (work / "rtmw_reference.json").write_text(json.dumps(reference), encoding="utf-8")
     print("reference for Unity:", work / "rtmw_reference.json")
@@ -184,12 +210,18 @@ def check(path: Path, work: Path):
     cv2.imwrite(str(picture), view)
     print("hand and foot keypoints drawn:", picture)
     if not ok:
-        raise SystemExit("FAIL: the model output is not finite or does not separate the person from random input")
+        raise SystemExit(
+            "FAIL: the model output is not finite or does not separate the person from random input"
+        )
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="where to copy the ONNX file")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_OUT, help="where to copy the ONNX file"
+    )
     parser.add_argument(
         "--work",
         type=Path,
@@ -203,6 +235,16 @@ def main():
     args.out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(path, args.out)
     print(f"PASS: copied to {args.out}")
+    # The head's 7x7 convolutions are split over their input channels for the Unity GPU backend (same output, 2.5 ms faster)
+    subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("split_rtmw_convs.py")),
+            "--model",
+            str(args.out),
+        ],
+        check=True,
+    )
 
 
 if __name__ == "__main__":

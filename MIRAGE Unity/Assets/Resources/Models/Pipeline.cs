@@ -92,6 +92,14 @@ public class Pipeline : MonoBehaviour
     // Source arrival to graphics-queue publication, not physical display latency.
     public double LastFrameLatencyMilliseconds { get; private set; }
     public long PublishedFrameCount { get; private set; }
+    /// <summary>Last published iteration: wall time of the parallel model stage, of inpainting and of the whole iteration (ms), and the rendered frames it spanned</summary>
+    public double LastModelsMilliseconds { get; private set; }
+    public double LastInpaintingMilliseconds { get; private set; }
+    public double LastIterationMilliseconds { get; private set; }
+    public int LastIterationFrames { get; private set; }
+    /// <summary>Last published iteration: when each parallel model stage finished, after the iteration start (ms and rendered frames)</summary>
+    public string LastStageTimes { get; private set; } = "";
+    private readonly System.Text.StringBuilder stageTimes = new System.Text.StringBuilder();
 
     private CPUPostProcessor[] cpuPostProcessors;
     private PostProcessor[] gpuPostProcessors;
@@ -278,7 +286,8 @@ public class Pipeline : MonoBehaviour
         benchmarkManager = manager != null ? manager : new NullBenchmarkManager();
         benchmarkManager.SetParallelMode(!RunAsSequence);
         ResetTracking();
-        StartCoroutine(RunPipeline());
+        // Nested stages run in the same frame; only GPU readbacks and the wait for a new camera frame cost rendered frames
+        StartCoroutine(CoroutineFlattener.Flatten(RunPipeline()));
     }
 
     private IEnumerator RunPipeline()
@@ -311,6 +320,8 @@ public class Pipeline : MonoBehaviour
             double capturedAt = source.FrameTimestamp;
             int frameSettingsRevision = settingsRevision;
             lastConsumedFrame = frameId;
+            double iterationStartedAt = Time.realtimeSinceStartupAsDouble;
+            int iterationStartFrame = Time.frameCount;
             Graphics.Blit(source.CurrentFrame, processingFrame);
             bool needCpuMetadata = ForceCpuMetadataReadback || HasActiveCpuPostProcessors();
             bool partsActive = partParsingModel != null && partParsingModel.enabled && partParsingModel.IsEnabled && partParsingModel.IsPrepared;
@@ -347,14 +358,17 @@ public class Pipeline : MonoBehaviour
                 // The pose and face models read the same snapshot and are independent of segmentation and depth. The faces are
                 // cropped from the persons tracked up to the last frame, so they do not wait for this frame's poses. The whole-body crops as well.
                 bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive, faceDone = !facesActive, wholeBodyDone = !wholeBodyActive;
-                StartCoroutine(Complete(RunSegmentation(processingFrame), () => segmentationDone = true));
-                if (useDepth) StartCoroutine(Complete(RunDepth(processingFrame), () => depthDone = true));
-                if (posesActive) StartCoroutine(Complete(poseModel.RunModel(processingFrame), () => poseDone = true));
-                if (facesActive) StartCoroutine(Complete(faceModel.RunModel(processingFrame), () => faceDone = true));
-                if (wholeBodyActive) StartCoroutine(Complete(wholeBodyModel.RunModel(processingFrame), () => wholeBodyDone = true));
+                stageTimes.Clear();
+                void Finished(string stage) => stageTimes.Append($"{stage} {(Time.realtimeSinceStartupAsDouble - iterationStartedAt) * 1000.0:F1} ms/{Time.frameCount - iterationStartFrame} f, ");
+                StartCoroutine(CoroutineFlattener.Flatten(Complete(RunSegmentation(processingFrame), () => { segmentationDone = true; Finished("segmentation"); })));
+                if (useDepth) StartCoroutine(CoroutineFlattener.Flatten(Complete(RunDepth(processingFrame), () => { depthDone = true; Finished("depth"); })));
+                if (posesActive) StartCoroutine(CoroutineFlattener.Flatten(Complete(poseModel.RunModel(processingFrame), () => { poseDone = true; Finished("pose"); })));
+                if (facesActive) StartCoroutine(CoroutineFlattener.Flatten(Complete(faceModel.RunModel(processingFrame), () => { faceDone = true; Finished("face"); })));
+                if (wholeBodyActive) StartCoroutine(CoroutineFlattener.Flatten(Complete(wholeBodyModel.RunModel(processingFrame), () => { wholeBodyDone = true; Finished("whole body"); })));
                 while (!segmentationDone || !depthDone || !poseDone || !faceDone || !wholeBodyDone) yield return null;
             }
 
+            double modelsMilliseconds = (Time.realtimeSinceStartupAsDouble - iterationStartedAt) * 1000.0;
             // No next segmentation starts while downstream models read its buffers.
             if (segmentationModel.OutputFrameId != frameId)
             {
@@ -400,6 +414,7 @@ public class Pipeline : MonoBehaviour
             }
 
             bool didInpaint = inpaintingModel != null && inpaintingModel.IsEnabled && inpaintingModel.IsPrepared && inpaintingModel.HasActiveSelection;
+            double inpaintingMilliseconds = 0;
             if (didInpaint)
             {
                 inpaintingModel.SetInputFrame(frameId, capturedAt);
@@ -409,6 +424,7 @@ public class Pipeline : MonoBehaviour
                 double startedAt = Time.realtimeSinceStartupAsDouble;
                 yield return inpaintingModel.RunModel(processingFrame, segmentationModel, depthModel.ObjectDepthBuffer);
                 SetTiming(inpaintingTimeText, "Inpainting", startedAt);
+                inpaintingMilliseconds = (Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0;
                 benchmarkManager.EndInpainting();
                 didInpaint = inpaintingModel.OutputFrameId == frameId;
             }
@@ -480,8 +496,13 @@ public class Pipeline : MonoBehaviour
             PublishedCaptureTime = capturedAt;
             LastFrameLatencyMilliseconds = (Time.realtimeSinceStartupAsDouble - capturedAt) * 1000.0;
             PublishedFrameCount++;
+            LastModelsMilliseconds = modelsMilliseconds;
+            LastInpaintingMilliseconds = inpaintingMilliseconds;
+            LastIterationMilliseconds = (Time.realtimeSinceStartupAsDouble - iterationStartedAt) * 1000.0;
+            LastIterationFrames = Time.frameCount - iterationStartFrame;
+            LastStageTimes = stageTimes.ToString() + $"published {LastIterationMilliseconds:F1} ms/{LastIterationFrames} f";
             benchmarkManager.EndIteration();
-            yield return null;
+            // The next iteration starts in this frame when the camera has a new frame; the check at the loop start waits otherwise
         }
     }
 

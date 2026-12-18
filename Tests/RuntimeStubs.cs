@@ -86,6 +86,7 @@ namespace UnityEngine
         public static void Tick()
         {
             Time.realtimeSinceStartupAsDouble += 0.016;
+            Time.frameCount++;
             foreach (var coroutine in Running.ToArray()) Advance(coroutine);
             Running.RemoveAll(c => c.Done);
         }
@@ -99,7 +100,8 @@ namespace UnityEngine
             Running.RemoveAll(c => c.Done);
         }
     }
-    public static class Time { public static double realtimeSinceStartupAsDouble; public static float realtimeSinceStartup => (float)realtimeSinceStartupAsDouble; }
+    public static class Time { public static double realtimeSinceStartupAsDouble; public static int frameCount; public static float realtimeSinceStartup => (float)realtimeSinceStartupAsDouble; }
+    public abstract class CustomYieldInstruction : IEnumerator { public abstract bool keepWaiting { get; } public object Current => null; public bool MoveNext() => keepWaiting; public void Reset() { } }
     public static class Debug
     {
         public static void LogError(object value, Object owner = null) { throw new Exception("Unexpected runtime error: " + value); }
@@ -120,6 +122,7 @@ namespace UnityEngine
         public static float Clamp(float value, float a, float b) => Math.Min(b, Math.Max(a, value));
         public static float Clamp01(float value) => Math.Min(1f, Math.Max(0f, value));
         public static float Exp(float value) => (float)Math.Exp(value);
+        public static float Log(float value) => (float)Math.Log(value);
         public static bool Approximately(float a, float b) => Math.Abs(a - b) < .00001f;
         public static float Pow(float a,float b)=>(float)Math.Pow(a,b);
         public static float Abs(float value)=>Math.Abs(value);
@@ -130,6 +133,8 @@ namespace UnityEngine
         public float x, y;
         public Vector2(float a, float b) { x = a; y = b; }
         public static Vector2 operator +(Vector2 a, Vector2 b) => new Vector2(a.x+b.x, a.y+b.y);
+        public static implicit operator Vector2(Vector4 v) => new Vector2(v.x, v.y);
+        public static implicit operator Vector4(Vector2 v) => new Vector4(v.x, v.y, 0, 0);
     }
     public struct Vector4 { public float x,y,z,w; public Vector4(float a,float b,float c,float d) { x=a;y=b;z=c;w=d; } }
     public struct Color
@@ -210,6 +215,7 @@ namespace UnityEngine
         public int FindKernel(string name) => 0;
         public bool HasKernel(string name) => false;
         public void SetInt(string name,int value) { }
+        public void SetInts(string name,params int[] values) { }
         public void SetFloat(string name,float value) { }
         public void SetBool(string name,bool value) { }
         public void SetVector(string name,Vector4 value) { }
@@ -288,6 +294,10 @@ namespace UnityEngine
         public T GetComponentInParent<T>() where T:new() => new T();
     }
 }
+namespace UnityEngine.XR
+{
+    public static class XRSettings { public static bool isDeviceActive; }
+}
 namespace UnityEngine.UI
 {
     public class RawImage : UnityEngine.Object { public UnityEngine.Texture texture; }
@@ -363,7 +373,9 @@ namespace Unity.InferenceEngine
     public class Model
     {
         public struct Input { public string name; }
+        public struct Output { public string name; }
         public List<Input> inputs=new List<Input>();
+        public List<Output> outputs=new List<Output>();
         public List<int> layers=new List<int>();
         public string[] TestOutputDescriptors;
     }
@@ -374,6 +386,7 @@ namespace Unity.InferenceEngine
         public TensorShape shape;
         public bool Disposed;
         public Tensor(TensorShape shape) { this.shape=shape; }
+        public Tensor(TensorShape shape, T[] data) { this.shape=shape; }
         public void Dispose() { Disposed=true; }
     }
     public class Worker : IDisposable

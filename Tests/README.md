@@ -22,6 +22,8 @@ pwsh -NoProfile -File Tests/Validate-Preference.ps1
 
 `test_depth_reduction.py` compares the tile/owner-lane depth-reduction design against an independent per-object reference over 240 seeded randomized cases and explicit empty/thin/contaminated-mask cases. It is a numerical oracle, not an execution of HLSL. `Test-InpaintingGeometry.ps1` checks the actual crop utility against deterministic geometry properties.
 
+**MIRAGE > Validate > Detection selection (YOLO segmentation and pose, GPU)** (batch: `-batchmode -force-d3d12 -executeMethod Mirage.Validation.DetectionValidation.RunBatch`) checks the CPU detection selection (`CandidateSelector`) on synthetic rows, compares the segmentation runner with the previous `Functional.NMS` graph on frames of a test video (equal detections, instance buffer equal to the full-resolution masks on at least 99.5% of the pixels, inpainting crop bounds from the boxes around every hole the GPU marks) and checks the pose runner's keypoints against its boxes. Extract the frames first: `uvx --with opencv-python-headless python Models/YOLO/extract_test_frames.py`.
+
 For real graphics validation, open Unity with a graphics device and run **MIRAGE > Validate > Inpainting GPU smoke tests**. This executes synthetic class/depth selection, mask bounds/orientation, morphology, crop/NCHW/gamma conversion, alpha compositing, and motion/rejection cases without model weights. This menu has been compiled against test seams here; run it in Unity before relying on the GPU results. Recorded-video runs with the actual ONNX models and target GPU are still needed to assess image quality, flicker, latency, memory use, and frame rate.
 
 ## Color conversion checked against Unity Inference Engine 2.2.1–2.6.1
