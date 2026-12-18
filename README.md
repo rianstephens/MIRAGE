@@ -76,6 +76,8 @@ from ultralytics import YOLO
 YOLO("yolo26s-seg.pt").export(format="onnx")   # or export(format="onnx", end2end=False)
 ```
 
+The runner reads the candidate rows back without waiting for the GPU and selects the detections on the CPU (`CandidateSelector`: score threshold, score order, NMS for dense exports); the masks of the selected detections stay at prototype resolution and the instance shader upsamples them per pixel. **MIRAGE > Validate > Detection selection** compares the detections and the instance buffer with the previous GPU graph (`Functional.NMS`, full-resolution masks) on frames of a test video (`Models/YOLO/extract_test_frames.py`).
+
 For an `800×800` model (e.g. `yolo27l-seg`) set `Input Width` and `Input Height` on the `YOLO` object to `800`. See the [Ultralytics documentation](https://docs.ultralytics.com/tasks/segment/).
 
 Multi-object tracking uses [ByteTrack](https://github.com/penspanic/ByteTrack-CSharp) (included in `Assets/ByteTrack-CSharp/`); enable `Allow 'unsafe' Code` in `Edit > Project Settings > Player > Other Settings`.
@@ -106,7 +108,13 @@ from ultralytics import YOLO
 YOLO("yolo26n-pose.pt").export(format="onnx")   # NMS-free end2end output (1, 300, 57)
 ```
 
-End-to-end and dense pose exports with the 17 COCO keypoints are detected automatically; `n` (12 MB) is enough for the skeleton. Copy the file to `Assets/Resources/Models/Pose/yolo26n-pose.onnx` and assign it to `PoseEstimation`. Check a file (and see the poses it finds in an image):
+End-to-end and dense pose exports with the 17 COCO keypoints are detected automatically; `n` (12 MB) is enough for the skeleton. Copy the file to `Assets/Resources/Models/Pose/yolo26n-pose.onnx` and assign it to `PoseEstimation`. Then remove the TopK at the end of an end-to-end export: the GPU TopK of the Unity Inference Engine takes 15 of the model's 19 ms, and `PoseRunner` ranks the rows on the CPU instead (the runner logs a hint for an uncut model):
+
+```bash
+uv run --with onnx python Models/Pose/strip_pose_topk.py
+```
+
+Check a file (and see the poses it finds in an image):
 
 ```bash
 python Models/Pose/check_pose_onnx.py path/to/yolo26n-pose.onnx path/to/image.jpg
@@ -119,7 +127,7 @@ Optional. RTMW-m measures where the hands and feet end, so the hand and foot bon
 uv run Models/Pose/fetch_rtmw_onnx.py
 ```
 
-The script writes `Assets/Resources/Models/Pose/rtmw-m_wholebody_256x192.onnx`. The pipeline adds `WholeBodyRunner` to `PoseEstimation` when that file exists. In Unity, **MIRAGE > Validate > Whole-body keypoints (RTMW hands and feet, GPU)** compares the Unity graph with onnxruntime.
+The script writes `Assets/Resources/Models/Pose/rtmw-m_wholebody_256x192.onnx` and runs `Models/Pose/split_rtmw_convs.py` on it. That script splits the three 7x7 convolutions of the head over their input channels; the output is the same within 3e-7, and RTMW takes 7.4 instead of 9.9 ms on an RTX 5090. The pipeline adds `WholeBodyRunner` to `PoseEstimation` when that file exists. In Unity, **MIRAGE > Validate > Whole-body keypoints (RTMW hands and feet, GPU)** compares the Unity graph with onnxruntime.
 
 ## Scenes
 
@@ -203,7 +211,7 @@ Run a session:
 
 1. Start the service: `cd PreferenceBO`, then `uv run mirage-pbo serve` ([uv](https://docs.astral.sh/uv/) installs Python 3.12, PyTorch and BoTorch on the first run).
 2. Open `VR Study.unity` (or the VR scene) and press **Play**. Set the participant code, seed and number of trials on the **Preference Study** object (defaults: P00, a new seed per session, 100 trials).
-3. In the [headset options](#headset-options), press **Pref. BO: Start**. The two persons appear 2.5 m in front of the viewer, 1.2 m apart (`SplatPerson.PairDistanceMeters`, `PairSpacingMeters`). To put them elsewhere, press **Splat: Floor**, point a controller at the floor and pull the trigger: the pair's centre moves there, facing you. Press **Floor** again to end the placement mode. **Move here** returns to the placement in front of you. A prompt above them asks for the choice after 2 s of viewing (`PreferenceStudy.MinViewSeconds`). Between pairs both persons disappear for 0.75 s (`BlankSeconds`). The arrow keys choose on the PC.
+3. In the [headset options](#headset-options), press **Pref. BO: Start**. The two persons appear 2.5 m in front of the viewer, 1.2 m apart (`SplatPerson.PairDistanceMeters`, `PairSpacingMeters`). To put them elsewhere, press **Splat: Floor**, point a controller at the floor and pull the trigger: the pair's centre moves there, facing you. Press **Floor** again to end the placement mode. **Move here** returns to the placement in front of you. A prompt 0.15 m above their heads asks for the choice after 2 s of viewing; it follows the pair when you move it and scales with distance, so it covers no body region (`PreferenceStudy.MinViewSeconds`). Between pairs both persons disappear for 0.75 s (`BlankSeconds`). The arrow keys choose on the PC.
 4. While the study runs, the settings panel shows a bone card with every bone at full opacity. These values switch the field effects on; each person's DR replaces them. **Pref. BO: Stop** ends the session early. At the end the console shows the estimated optimum (`[MIRAGE PBO]`), and the effect setup is reset.
 
 Each detected person gets the DR of the copy whose projected centre is nearest to its bounding box centre (`PreferenceSpace.Side`). Persons further than half the copy distance from both copies, such as the experimenter, get no DR. The status line in the headset options shows the persons matched to each side (in stereo each copy appears once per eye). The choice log records these counts, so trials in which a copy was not detected can be excluded.
@@ -481,6 +489,19 @@ Data and instructions are in the `Benchmarks` folder.
 These measurements are from September 2025, before the current YOLO26/DA3 stack, the synchronized pipeline and the body part / pose stages; rerun the benchmarks before using them to estimate current performance. In concurrent mode, segmentation and depth overlap, so adding their durations does not give an iteration's latency. The Unity FPS refers to the updated content; passthrough runs at the headset's own rate (90 Hz for the Varjo 3).
 
 `Pipeline.PublishedFrameId`, `PublishedFrameCount`, `PublishedCaptureTime` and `LastFrameLatencyMilliseconds` expose processed-frame information; the latency is source arrival to Unity graphics-queue submission, not camera-to-display latency.
+
+### Pipeline rate in the VR scenes
+Every scene with the pipeline logs a `[MIRAGE PERF]` line every 10 s (console, and `Player.log` in a build): the rendered frame rate with its median and 95th percentile frame time, the camera frame rate, the pipeline and inpainting rates, and when each model stage of the last iteration finished. The camera rate is the upper bound of the pipeline rate (the Passthrough Camera API delivers at most 30 frames per second).
+
+While an XR display is active, all model runners together schedule layers for at most 5 ms of main-thread time per rendered frame (`ModelRunner.FrameSchedulingBudgetMilliseconds`); the remaining layers follow in the next frame, so the headset keeps its frame rate.
+
+Batch benchmark of **VR Study** on a test video (no headset; the camera frame has the size of the saved resolution profile, both eyes stacked in stereo):
+
+```bash
+Unity -batchmode -force-d3d12 -projectPath "MIRAGE Unity" -executeMethod Mirage.Validation.MiragePlayBenchmark.RunBatch -benchFps 90 -benchBudget 5 -logFile bench.log
+```
+
+On an RTX 5090 with the Ultra stereo profile (camera frame 1728x3456, masks 1152x2304, six persons) and bone opacity on all bones, capped at 90 frames per second: 88.5 frames per second (95th percentile 11.1 ms) and 29.2 inpainted pipeline iterations per second. **MIRAGE > Benchmark > Model GPU times** times each ONNX model and the segmentation runner. `-benchDisable WholeBodyRunner` (or another runner) measures a stage by its absence.
 
 ### How to Benchmark
 1. Open one of the benchmark scenes (pre-configured to use all pipeline components).

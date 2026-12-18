@@ -77,6 +77,8 @@ public class SplatPerson : MonoBehaviour
 
     public bool Visible { get; private set; }
     public bool Placed { get; private set; }
+    /// <summary>The placement on the floor (pair: the pair's centre); its +z faces the viewer. Null before the splat is set up.</summary>
+    public Transform PlacementRoot => pose;
     public string Status { get; private set; } = "Off";
     /// <summary>Height and radius of the cylinder around the person (m), from the splat bounds</summary>
     public float HeightMeters { get; private set; }

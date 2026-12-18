@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 
 /// <summary>
 /// Shared class/depth selection and mask preparation for inpainting backends.
-/// Only compact per-object bounds are read back; segmentation pixels stay on GPU.
+/// Nothing is read back: <see cref="PixelBounds"/> come from the segmentation boxes on the CPU; segmentation pixels stay on GPU.
 /// The textures and PixelBounds use bottom-left coordinates.
 ///
 /// <see cref="HoleMask"/> is what the model fills, <see cref="AlphaMask"/> where the fill is shown (CreateMask.compute). They differ for
@@ -39,7 +39,6 @@ public sealed class InpaintingMaskBuilder : IDisposable
     private ComputeBuffer holeObjects;
     private ComputeBuffer dummyField;
     private InpaintingSettingStruct[] settingsData;
-    private uint[] boundsData;
     private RenderTexture scratch;
     private RenderTexture dilated;
     private readonly int validateKernel;
@@ -134,32 +133,41 @@ public sealed class InpaintingMaskBuilder : IDisposable
         DilateAndFeather(RawMask, AlphaMask, clampedDilation, clampedFeather);
         DilateAndFeather(RawHole, HoleMask, clampedDilation, clampedFeather);
 
-        if (SystemInfo.supportsAsyncGPUReadback)
-        {
-            var request = AsyncGPUReadback.Request(boundsBuffer, count * 5 * sizeof(uint), 0);
-            while (!request.done) yield return null;
-            if (request.hasError)
-            {
-                ClearTexture(AlphaMask);
-                Debug.LogWarning("Inpainting mask bounds readback failed; skipping this frame.");
-                yield break;
-            }
-            var data = request.GetData<uint>();
-            for (int i = 0; i < data.Length; i++) boundsData[i] = data[i];
-        }
-        else
-        {
-            // Compatibility fallback reads only five integers per object.
-            boundsBuffer.GetData(boundsData, 0, 0, count * 5);
-        }
+        // The hole of an object lies inside its segmentation box (the instance buffer only labels pixels in the box), so the boxes of
+        // the selected classes, which the CPU already has, enclose the hole. Objects removed by the depth filter only widen the crop.
+        // Reading the hole bounds back from the GPU would hold inpainting for at least one rendered frame.
+        AddBoxBounds(yolo, settings, count);
+        yield break;
+    }
 
+    /// <summary>
+    /// <see cref="PixelBounds"/> from the segmentation boxes (<see cref="YOLOSegmentationRunner.BBoxes"/>, output pixels, top-left origin)
+    /// of the objects whose class is selected, or that are persons when a body part is selected: the pixels the hole kernel can mark
+    /// (InstanceSegmentationShader: floor/ceil of the box), in bottom-left coordinates.
+    /// </summary>
+    internal void AddBoxBounds(YOLOSegmentationRunner yolo, InpaintingSetting[] settings, int count)
+    {
+        var boxes = yolo.BBoxes;
+        var labels = yolo.LabelIDs;
         for (int i = 0; i < count; i++)
         {
-            int offset = i * 5;
-            if (boundsData[offset + 4] == 0) continue;
-            PixelBounds.Add(Rect.MinMaxRect(boundsData[offset], boundsData[offset + 1],
-                boundsData[offset + 2] + 1, boundsData[offset + 3] + 1));
+            if (!Selected(labels[i], settings)) continue;
+            float cx = boxes[i * 4], cy = boxes[i * 4 + 1], halfW = 0.5f * boxes[i * 4 + 2], halfH = 0.5f * boxes[i * 4 + 3];
+            int xMin = Mathf.Max(0, Mathf.FloorToInt(cx - halfW)), xMax = Mathf.Min(MaskWidth - 1, Mathf.CeilToInt(cx + halfW) - 1);
+            int rowMin = Mathf.Max(0, Mathf.FloorToInt(cy - halfH)), rowMax = Mathf.Min(MaskHeight - 1, Mathf.CeilToInt(cy + halfH) - 1);
+            if (xMax < xMin || rowMax < rowMin) continue;
+            PixelBounds.Add(Rect.MinMaxRect(xMin, MaskHeight - 1 - rowMax, xMax + 1, MaskHeight - rowMin));
         }
+    }
+
+    private static bool Selected(int label, InpaintingSetting[] settings)
+    {
+        foreach (var setting in settings)
+        {
+            if (setting == null) continue;
+            if (setting.ClassID == label || (label == BodyParts.PersonClassId && BodyParts.IsPartId(setting.ClassID))) return true;
+        }
+        return false;
     }
 
     private void DilateAndFeather(RenderTexture source, RenderTexture destination, int dilation, int feather)
@@ -217,7 +225,6 @@ public sealed class InpaintingMaskBuilder : IDisposable
         boundsBuffer = new ComputeBuffer(capacity * 5, sizeof(uint));
         dummyDepth = new ComputeBuffer(capacity, sizeof(float));
         dummyDepth.SetData(new float[capacity]);
-        boundsData = new uint[capacity * 5];
     }
 
     private void EnsureTextures(int width, int height)

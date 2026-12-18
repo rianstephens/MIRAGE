@@ -81,14 +81,40 @@ public class YOLOSegmentationRunner : SegmentationRunner
     //Input Tensor
     private Tensor<float> inputTensor;
 
-    //Output Tensors
-    private Tensor<int> labelIDTensor; // N, 1 (label IDs)
-    private Tensor<float> scoresTensor; // N, 1 (scores)
-    private Tensor<float> maskTensor; // N, 160, 160, 1 (masks)
-    private Tensor<float> bboxTensor; // N, 4 (coords are centerX, centerY, width, height)
+    // Detection stage (main worker): candidate rows (C, 6) = x1, y1, x2, y2, score, class in model-input pixels, their mask
+    // coefficients (C, P) and the flattened prototypes (P, H*W). All three are owned by the worker.
+    private Tensor<float> candidatesTensor, coefsTensor, protosTensor;
+    private int candidateCount;
+    private float candidateMinScore, candidateIou;
+    private float[] candidateRows;
+    private readonly CandidateSelector selector = new CandidateSelector();
+    private int[] picked;
+    private int[][] pickedExact;
+    private AsyncGPUReadbackRequest candidatesReadback;
+    private bool candidatesPending;
 
+    // Mask stage: masks (N, 1, OutputHeight, OutputWidth) of the picked candidates, owned by maskWorker
+    private Model maskModel;
+    private Worker maskWorker;
+    private Tensor<int> indicesTensor;
+    private Tensor<float> maskTensor; // mask logits at prototype resolution (CompileMaskGraph)
+    private int[] logitSize;
+    private Vector4 logitScaleBias;
+
+    private float[] rawBoxes; // picked boxes (cx, cy, w, h) in model-input pixels
+    private ComputeBuffer rawBoxBuffer;
+    private Tensor<float> bboxTensor;
+    private bool bboxTensorStale = true;
+
+    /// <summary>Boxes (N, 4: centre x, centre y, width, height in model-input pixels) of this frame's detections; null without detections</summary>
     public Tensor<float> BBoxTensor {
         get {
+            if (bboxTensorStale)
+            {
+                bboxTensor?.Dispose();
+                bboxTensor = numDetections > 0 ? new Tensor<float>(new TensorShape(numDetections, 4), rawBoxes[..(numDetections * 4)]) : null;
+                bboxTensorStale = false;
+            }
             return bboxTensor;
         }
     }
@@ -149,20 +175,14 @@ public class YOLOSegmentationRunner : SegmentationRunner
     private RenderTexture visualizationTexture;
     private int visualizationKernel;
 
-    /// <summary>
-    /// Variables used to work around a bug when copying data from the GPU to CPU memory, see <see cref="YOLOSegmentationRunner.TransferDataToCPU"/>
-    /// </summary>
-    private ComputeShader toCPUShader;
-    private int extractLabelIDsKernel;
+    /// <summary>Compact per-detection buffers (labels, boxes scaled to output pixels, scores), uploaded from the CPU selection</summary>
     private ComputeBuffer labelIDsOutputBuffer, bboxOutputBuffer, scoresOutputBuffer;
-    private AsyncGPUReadbackRequest labelsReadback, boxesReadback, scoresReadback;
-    private bool metadataPending;
+    private Vector2 boxScale;
     private int clearMaskKernel;
 
     /// <summary>
-    /// When false (e.g., GPU-only pipeline effects with no active CPU post-processors),
-    /// compact GPU buffers (ClassIdsBuffer, BBoxBuffer, ScoresBuffer) are still populated on the GPU
-    /// without issuing GPU->CPU AsyncGPUReadback stalls.
+    /// Whether consumers need <see cref="BBoxes"/>, <see cref="LabelIDs"/> and <see cref="Scores"/> on the CPU. The detections are always
+    /// selected on the CPU (<see cref="CandidateSelector"/>), so they are always available; consumers still set this to declare the need.
     /// </summary>
     [NonSerialized]
     public bool RequireCpuMetadataReadback = true;
@@ -186,39 +206,69 @@ public class YOLOSegmentationRunner : SegmentationRunner
         yield return RunInference();
     }
 
-    protected override bool RequestsDone() {
-        return !metadataPending || (labelsReadback.done && boxesReadback.done && scoresReadback.done);
-    }
+    protected override bool RequestsDone() => !candidatesPending || candidatesReadback.done;
 
+    /// <summary>The detection stage is scheduled: read its candidate rows back without waiting (no CPU work inside the schedule)</summary>
     protected override void PeekOutput() {
-
-        labelIDTensor = worker.PeekOutput("output_0") as Tensor<int>; // N, 1 (label IDs)
-        scoresTensor = worker.PeekOutput("output_1") as Tensor<float>; // N, 1 (scores)
-        bboxTensor = worker.PeekOutput("output_2") as Tensor<float>; // N, 4 (coords are centerX, centerY, width, height)
-        maskTensor = worker.PeekOutput("output_3") as Tensor<float>;  // N , 160, 160 ,1      (160,160) by default, adjusted to output width and height for this
-
-        numDetections = Math.Min(labelIDTensor.shape[0], MaxObjects);
-        CreateInstanceSegmentationMask();
-        TransferDataToCPU();
+        candidatesTensor = worker.PeekOutput(0) as Tensor<float>;
+        coefsTensor = worker.PeekOutput(1) as Tensor<float>;
+        protosTensor = worker.PeekOutput(2) as Tensor<float>;
+        candidatesPending = candidatesTensor != null;
+        if (candidatesPending)
+            candidatesReadback = AsyncGPUReadback.Request(ComputeTensorData.Pin(candidatesTensor).buffer, candidateCount * 6 * sizeof(float), 0);
     }
 
+    /// <summary>Selects the detections on the CPU, uploads them and schedules their masks and the instance buffer</summary>
     protected override void ReadOutput()
     {
         Array.Clear(labelIDData, 0, labelIDData.Length);
         Array.Clear(bboxData, 0, bboxData.Length);
         Array.Clear(scoresData, 0, scoresData.Length);
-        if (!metadataPending) return;
-        metadataPending = false;
-        if (labelsReadback.hasError || boxesReadback.hasError || scoresReadback.hasError)
+        numDetections = 0;
+        bboxTensorStale = true;
+        if (!candidatesPending) { ClearInstanceMask(); return; }
+        candidatesPending = false;
+        if (candidatesReadback.hasError)
         {
-            numDetections = 0;
             ClearInstanceMask();
-            Debug.LogError("YOLO metadata GPU readback failed; this frame has no detections.", this);
+            Debug.LogError("YOLO candidate GPU readback failed; this frame has no detections.", this);
             return;
         }
-        labelsReadback.GetData<int>().CopyTo(labelIDData);
-        boxesReadback.GetData<float>().CopyTo(bboxData);
-        scoresReadback.GetData<float>().CopyTo(scoresData);
+        candidatesReadback.GetData<float>().CopyTo(candidateRows);
+        numDetections = selector.Select(candidateRows, candidateCount, 6, candidateMinScore, candidateIou, MaxObjects, picked);
+        for (int i = 0; i < numDetections; i++)
+        {
+            int o = picked[i] * 6;
+            float x1 = candidateRows[o], y1 = candidateRows[o + 1], x2 = candidateRows[o + 2], y2 = candidateRows[o + 3];
+            rawBoxes[i * 4] = 0.5f * (x1 + x2);
+            rawBoxes[i * 4 + 1] = 0.5f * (y1 + y2);
+            rawBoxes[i * 4 + 2] = x2 - x1;
+            rawBoxes[i * 4 + 3] = y2 - y1;
+            bboxData[i * 4] = rawBoxes[i * 4] * boxScale.x;
+            bboxData[i * 4 + 1] = rawBoxes[i * 4 + 1] * boxScale.y;
+            bboxData[i * 4 + 2] = rawBoxes[i * 4 + 2] * boxScale.x;
+            bboxData[i * 4 + 3] = rawBoxes[i * 4 + 3] * boxScale.y;
+            scoresData[i] = candidateRows[o + 4];
+            labelIDData[i] = Mathf.RoundToInt(candidateRows[o + 5]);
+        }
+        if (numDetections == 0)
+        {
+            ClearInstanceMask();
+            return;
+        }
+        labelIDsOutputBuffer.SetData(labelIDData, 0, 0, numDetections);
+        bboxOutputBuffer.SetData(bboxData, 0, 0, numDetections * 4);
+        scoresOutputBuffer.SetData(scoresData, 0, 0, numDetections);
+        rawBoxBuffer.SetData(rawBoxes, 0, 0, numDetections * 4);
+
+        indicesTensor?.Dispose();
+        // The tensor copies its whole source array, so it gets one of exactly N indices
+        if (pickedExact[numDetections] == null) pickedExact[numDetections] = new int[numDetections];
+        Array.Copy(picked, pickedExact[numDetections], numDetections);
+        indicesTensor = new Tensor<int>(new TensorShape(numDetections), pickedExact[numDetections]);
+        maskWorker.Schedule(indicesTensor, coefsTensor, protosTensor);
+        maskTensor = maskWorker.PeekOutput(0) as Tensor<float>;
+        CreateInstanceSegmentationMask();
     }
 #endregion
 
@@ -262,7 +312,6 @@ public class YOLOSegmentationRunner : SegmentationRunner
             out int protoCount,
             out int protoHeight,
             out int protoWidth);
-
         try
         {
             runtimeModel = CompileSegmentationGraph(model, padding, resolvedFormat, transposeEndToEnd, protoCount, protoHeight, protoWidth);
@@ -277,6 +326,17 @@ public class YOLOSegmentationRunner : SegmentationRunner
             runtimeModel = CompileSegmentationGraph(model, padding, fallbackFormat, false, protoCount, protoHeight, protoWidth);
             ActiveOutputFormat = fallbackFormat;
         }
+        // Candidate rows: anchors (dense, 1 x channels x anchors) or queries (end-to-end, 1 x queries x columns, or transposed)
+        int[] boxDims = ParseShapeDimensions(boxesDesc);
+        bool queriesFirst = ActiveOutputFormat == YoloOutputFormat.EndToEnd && !(transposeEndToEnd && ActiveOutputFormat == resolvedFormat);
+        candidateCount = boxDims.Length >= 3 ? (queriesFirst ? boxDims[1] : boxDims[2]) : -1;
+        if (candidateCount <= 0)
+            throw new InvalidOperationException($"YOLO: the number of candidate rows is unknown (output {boxesDesc}); export the ONNX with a fixed input size.");
+        maskWorker = new Worker(maskModel, BackendType.GPUCompute);
+        candidateRows = new float[candidateCount * 6];
+        picked = new int[MaxObjects];
+        pickedExact = new int[MaxObjects + 1][];
+        rawBoxes = new float[MaxObjects * 4];
 
         PreparePostProcessing();
     }
@@ -308,45 +368,22 @@ public class YOLOSegmentationRunner : SegmentationRunner
         var boxes_scores = outputs[0];
         var maskPrototypes = outputs[1];
 
-        FunctionalTensor coords;
-        FunctionalTensor labelIDs;
-        FunctionalTensor usedScores;
+        FunctionalTensor candidates;
         FunctionalTensor mask_coefs;
 
         if (format == YoloOutputFormat.EndToEnd)
         {
             // End-to-End / NMS-free layout (YOLO27m-seg, YOLO27l-seg, or YOLO26/YOLO27 exported with end2end=True):
             // outputs[0] is (1, MaxDet, 6 + protoCount), where columns are [x1, y1, x2, y2, score, class_id, mask_coefs...].
-            var cornersToCenter = Functional.Constant(new TensorShape(4, 4), new float[]
-            {
-                0.5f,  0f,   -1f,  0f,
-                0f,    0.5f,  0f, -1f,
-                0.5f,  0f,    1f,  0f,
-                0f,    0.5f,  0f,  1f
-            });
-
             var detections = boxes_scores[0, .., ..];
             if (transposeEndToEnd)
                 detections = Functional.Transpose(detections, 0, 1);
 
-            var boxCorners = detections[.., 0..4]; // (Q, 4) in [x1, y1, x2, y2]
-            var boxCoords = Functional.MatMul(boxCorners, cornersToCenter); // (Q, 4) in [cx, cy, w, h]
-            var scores = Functional.Reshape(detections[.., 4..5], new int[] { -1 }); // (Q)
-            var classIDs = Functional.Int(Functional.Reshape(detections[.., 5..6], new int[] { -1 }) + Functional.Constant(0.5f)); // (Q)
-
-            // One-to-one / embedded-NMS heads have already suppressed duplicate detections; iouThreshold = 1.0f
-            // preserves overlapping distinct instances while filtering out zero-padded / sub-threshold rows into dynamic N indices.
-            float effectiveScoreThreshold = Mathf.Max(scoreThreshold, 1e-5f);
-            var indices = Functional.NMS(boxCorners, scores, 1.0f, effectiveScoreThreshold);
-            var indicesUnsqueezed = Functional.Unsqueeze(indices, -1);
-
-            coords = Functional.Gather(boxCoords, 0, Functional.BroadcastTo(indicesUnsqueezed, new int[] { 4 }));
-            labelIDs = Functional.Gather(classIDs, 0, indices);
-            usedScores = Functional.Gather(scores, 0, indices);
-
-            int coefEnd = 6 + protoCount;
-            var rawCoefs = detections[.., 6..coefEnd];
-            mask_coefs = Functional.Gather(rawCoefs, 0, Functional.BroadcastTo(indicesUnsqueezed, new int[] { protoCount }));
+            // [x1, y1, x2, y2, score, class]; one-to-one heads have no duplicates, so the selection only drops rows below the score
+            candidates = detections[.., 0..6];
+            candidateIou = 1f;
+            candidateMinScore = Mathf.Max(scoreThreshold, 1e-5f);
+            mask_coefs = detections[.., 6..(6 + protoCount)];
         }
         else
         {
@@ -362,46 +399,42 @@ public class YOLOSegmentationRunner : SegmentationRunner
             int classUpper = 4 + Mathf.Max(1, YOLOClasses);
             var boxCoords = Functional.Transpose(boxes_scores[0, 0..4, ..], 0, 1);
             var allScores = boxes_scores[0, 4..classUpper, ..];
-            var scores = Functional.ReduceMax(allScores, 0);
-            var classIDs = Functional.ArgMax(allScores, 0);
+            var scores = Functional.Unsqueeze(Functional.ReduceMax(allScores, 0), -1);
+            var classIDs = Functional.Unsqueeze(Functional.Float(Functional.ArgMax(allScores, 0)), -1);
             var boxCorners = Functional.MatMul(boxCoords, centerToCorners);
-
-            var indices = Functional.NMS(boxCorners, scores, iouThreshold, scoreThreshold);
-            var indicesUnsqueezed = Functional.Unsqueeze(indices, -1);
-
-            coords = Functional.Gather(boxCoords, 0, Functional.BroadcastTo(indicesUnsqueezed, new int[] { 4 }));
-            labelIDs = Functional.Gather(classIDs, 0, indices);
-            usedScores = Functional.Gather(scores, 0, indices);
-
-            var rawCoefs = Functional.Transpose(boxes_scores[0, classUpper.., ..], 0, 1);
-            mask_coefs = Functional.Gather(rawCoefs, 0, Functional.BroadcastTo(indicesUnsqueezed, new int[] { protoCount }));
+            candidates = Functional.Concat(new[] { boxCorners, scores, classIDs }, 1);
+            candidateIou = iouThreshold;
+            candidateMinScore = scoreThreshold;
+            mask_coefs = Functional.Transpose(boxes_scores[0, classUpper.., ..], 0, 1);
         }
+        var flatPrototypes = Functional.Reshape(maskPrototypes, new int[] { protoCount, -1 });
+        maskModel = CompileMaskGraph(protoCount, internalMaskHeight, internalMaskWidth, pad_h_scaled, pad_w_scaled);
+        return graph.Compile(new[] { candidates, mask_coefs, flatPrototypes });
+    }
 
-        // Combine prototype masks via a single 2D GEMM ((N+1, P) x (P, H*W)) instead of a 4D broadcast
-        // Mul + ReduceSum over (N, P, H, W), cutting intermediate VRAM traffic by ~32x.
-        // Prepending one zero row guarantees M >= 1 even on N == 0 frames before MatMul and Interpolate.
+    /// <summary>
+    /// Mask stage: the mask logits (N + 1, H*W) at prototype resolution of the picked candidates (row 0 is zero: it keeps M >= 1 for the
+    /// GEMM). InstanceSegmentationShader upsamples them per pixel (the bilinear Resize of Functional.Interpolate) and thresholds the
+    /// logit, so no full-resolution mask is stored per object. Inputs: picked candidate indices (N), coefficients (C, P), flattened
+    /// prototypes (P, H*W).
+    /// </summary>
+    private Model CompileMaskGraph(int protoCount, int internalMaskHeight, int internalMaskWidth, int pad_h_scaled, int pad_w_scaled)
+    {
+        var graph = new FunctionalGraph();
+        var indices = graph.AddInput(DataType.Int, new DynamicTensorShape(-1));
+        var coefs = graph.AddInput(DataType.Float, new DynamicTensorShape(-1, protoCount));
+        var flatPrototypes = graph.AddInput(DataType.Float, new DynamicTensorShape(protoCount, -1));
+        var mask_coefs = Functional.Gather(coefs, 0, Functional.BroadcastTo(Functional.Unsqueeze(indices, -1), new int[] { protoCount }));
         var dummyCoef = Functional.Constant(new TensorShape(1, protoCount), new float[protoCount]);
         var paddedCoefs = Functional.Concat(new FunctionalTensor[] { dummyCoef, mask_coefs }, 0);
-        var flatPrototypes = Functional.Reshape(maskPrototypes, new int[] { protoCount, -1 });
-        var upscalingTensor = Functional.MatMul(paddedCoefs, flatPrototypes);
-        upscalingTensor = Functional.Reshape(upscalingTensor, new int[] { -1, 1, internalMaskHeight, internalMaskWidth });
 
-        if (ClipPadding)
-        {
-            int clippedH = Mathf.Max(1, internalMaskHeight - pad_h_scaled);
-            int clippedW = Mathf.Max(1, internalMaskWidth - pad_w_scaled);
-            upscalingTensor = upscalingTensor[.., .., 0..clippedH, 0..clippedW];
-        }
-
-        upscalingTensor = Functional.Interpolate(upscalingTensor, new int[] { OutputHeight, OutputWidth }, mode: "linear");
-        var masks = upscalingTensor[1..];
-        masks = Functional.Sigmoid(masks);
-        masks = Functional.Where(
-            Functional.Greater(masks, Functional.Constant(maskThreshold)),
-            masks,
-            Functional.Constant(0.0f));
-
-        return graph.Compile(new FunctionalTensor[] { labelIDs, usedScores, coords, masks });
+        // The pixel (x, y) of the masks samples the prototype grid without its letterbox padding when ClipPadding is set
+        int sourceHeight = ClipPadding ? Mathf.Max(1, internalMaskHeight - pad_h_scaled) : internalMaskHeight;
+        int sourceWidth = ClipPadding ? Mathf.Max(1, internalMaskWidth - pad_w_scaled) : internalMaskWidth;
+        float scaleX = (float)sourceWidth / OutputWidth, scaleY = (float)sourceHeight / OutputHeight;
+        logitSize = new[] { internalMaskWidth, internalMaskHeight, sourceWidth, sourceHeight };
+        logitScaleBias = new Vector4(scaleX, scaleY, 0.5f * scaleX - 0.5f, 0.5f * scaleY - 0.5f);
+        return graph.Compile(Functional.MatMul(paddedCoefs, flatPrototypes));
     }
 
     public static void ResolveOutputLayout(
@@ -516,7 +549,7 @@ public class YOLOSegmentationRunner : SegmentationRunner
 #region Post Processing
     private void PreparePostProcessing()
     {   
-        PrepareToCPUShader();
+        rawBoxBuffer = new ComputeBuffer(MaxObjects, 4 * sizeof(float));
         OutputBuffer = new ComputeBuffer(OutputWidth * OutputHeight, sizeof(int) * 2);
         labelIDsOutputBuffer = new ComputeBuffer(MaxObjects, sizeof(int));
         bboxOutputBuffer = new ComputeBuffer(MaxObjects * 4, sizeof(float));
@@ -534,7 +567,11 @@ public class YOLOSegmentationRunner : SegmentationRunner
         var boxScale = new Vector4((float)OutputWidth / (ClipPadding ? scaledWidth : InputWidth),
             (float)OutputHeight / (ClipPadding ? scaledHeight : InputHeight), 0, 0);
         instanceSegmentationShader.SetVector("Scale", boxScale);
-        toCPUShader.SetVector("Scale", boxScale);
+        instanceSegmentationShader.SetInts("LogitSize", logitSize);
+        instanceSegmentationShader.SetVector("LogitScaleBias", logitScaleBias);
+        float threshold = Mathf.Clamp(maskThreshold, 1e-6f, 1f - 1e-6f);
+        instanceSegmentationShader.SetFloat("LogitThreshold", Mathf.Log(threshold / (1f - threshold)));
+        this.boxScale = boxScale;
 
         if (PublishOutputToUI && OutputImage != null)
         {
@@ -568,10 +605,10 @@ public class YOLOSegmentationRunner : SegmentationRunner
             return;
         }
         
-        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "InputMasks", ComputeTensorData.Pin(maskTensor).buffer);
-        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "BoundingBoxes", ComputeTensorData.Pin(bboxTensor).buffer);
-        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "LabelIDs", ComputeTensorData.Pin(labelIDTensor).buffer);
-        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "Scores", ComputeTensorData.Pin(scoresTensor).buffer);
+        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "MaskLogits", ComputeTensorData.Pin(maskTensor).buffer);
+        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "BoundingBoxes", rawBoxBuffer);
+        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "LabelIDs", labelIDsOutputBuffer);
+        instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "Scores", scoresOutputBuffer);
         instanceSegmentationShader.SetBuffer(instanceSegmentationKernel, "OutputBuffer", OutputBuffer);
         instanceSegmentationShader.SetInt("NumMasks", numDetections);
         
@@ -608,102 +645,33 @@ public class YOLOSegmentationRunner : SegmentationRunner
         }
     }
 
-    /// <summary>
-    /// Sentis struggles transferring data from YOLO to the CPU, presumably because even though
-    /// the shapes are Nx1 and Nx4 for the LabelIDs and bounding boxes, the actual sizes are Nx1x160x160xM for an unknown reason
-    /// It appears to be a bug though.
-    /// 
-    /// 
-    /// This method executes a compute shader which only copies the first "numObjects" (*4) values to new ComputeBuffers which 
-    /// then are copied to the CPU to work around this issue
-    /// 
-    /// </summary>
-    private void TransferDataToCPU()
-    {
-        if (numDetections <= 0)
-        {
-            metadataPending = false;
-            return;
-        }
-
-        // Always populate compact GPU buffers (ClassIdsBuffer is read directly on GPU by InpaintingMaskBuilder).
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "LabelIDsInput", ComputeTensorData.Pin(labelIDTensor).buffer);
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "BBoxInput", ComputeTensorData.Pin(bboxTensor).buffer);
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "ScoresInput", ComputeTensorData.Pin(scoresTensor).buffer);
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "LabelIDsOutput", labelIDsOutputBuffer);
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "BBoxOutput", bboxOutputBuffer);
-        toCPUShader.SetBuffer(extractLabelIDsKernel, "ScoresOutput", scoresOutputBuffer);
-        toCPUShader.SetInt("NumDetections", numDetections);
-        toCPUShader.Dispatch(extractLabelIDsKernel, numDetections, 1, 1);
-
-        if (!RequireCpuMetadataReadback)
-        {
-            metadataPending = false;
-            return;
-        }
-
-        metadataPending = true;
-        labelsReadback = AsyncGPUReadback.Request(labelIDsOutputBuffer);
-        boxesReadback = AsyncGPUReadback.Request(bboxOutputBuffer);
-        scoresReadback = AsyncGPUReadback.Request(scoresOutputBuffer);
-    }
-
-    private void PrepareToCPUShader()
-    {
-        toCPUShader = Instantiate(Resources.Load<ComputeShader>("Models/YOLO/ToCPU"));
-        extractLabelIDsKernel = toCPUShader.FindKernel("ToCPU");
-    }
-
 #endregion
     void OnDestroy()
     {
-        // Complete only our outstanding compact requests before releasing their buffers.
-        if (metadataPending)
-        {
-            labelsReadback.WaitForCompletion();
-            boxesReadback.WaitForCompletion();
-            scoresReadback.WaitForCompletion();
-        }
-        if (worker != null) worker.Dispose();
-        if (inputTensor != null) inputTensor.Dispose();
-        if (OutputBuffer != null)
-        {
-            OutputBuffer.Dispose();
-        }
+        // Complete our outstanding request before its buffer is released with the worker.
+        if (candidatesPending) candidatesReadback.WaitForCompletion();
+        worker?.Dispose();
+        maskWorker?.Dispose();
+        inputTensor?.Dispose();
+        indicesTensor?.Dispose();
+        bboxTensor?.Dispose();
+        OutputBuffer?.Dispose();
         if (visualizationTexture != null)
         {
             visualizationTexture.Release();
             Destroy(visualizationTexture);
         }
-        if (labelIDsOutputBuffer != null)
-        {
-            labelIDsOutputBuffer.Dispose();
-        }
-        if (scoresOutputBuffer != null)
-        {
-            scoresOutputBuffer.Dispose();
-        }
-        if (bboxOutputBuffer != null) bboxOutputBuffer.Dispose();
+        labelIDsOutputBuffer?.Dispose();
+        scoresOutputBuffer?.Dispose();
+        bboxOutputBuffer?.Dispose();
+        rawBoxBuffer?.Dispose();
         if (instanceSegmentationShader != null) Destroy(instanceSegmentationShader);
         if (visualizationShader != null) Destroy(visualizationShader);
-        if (toCPUShader != null) Destroy(toCPUShader);
-        //if (bboxData.IsCreated) bboxData.Dispose();
-        //if (labelIDData.IsCreated) labelIDData.Dispose();
-        //if (scoresData.IsCreated) scoresData.Dispose();
     }
 
     public override void DisposeOutput()
     {
-        // PeekOutput tensors belong to Worker and remain valid until its next run.
-       // if (bboxData.IsCreated) bboxData.Dispose();
-       // if (labelIDData.IsCreated) labelIDData.Dispose();
-       // if (scoresData.IsCreated) scoresData.Dispose();
-
-         
- //       if (labelIDsOutputBuffer != null) labelIDsOutputBuffer.Dispose();
- //       if(bboxOutputBuffer != null)bboxOutputBuffer.Dispose();
- //       if (scoresOutputBuffer != null) scoresOutputBuffer.Dispose();
-
+        // PeekOutput tensors belong to the workers and remain valid until their next run.
     }
 
     private void OnValidate()

@@ -46,6 +46,9 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
     public bool LastRunReusedHistory { get; private set; }
     public bool LastRunStabilized { get; private set; }
     public int LastCropCount { get; private set; }
+    /// <summary>Wall time (ms) and rendered frames of the last mask build, which waits for the mask bounds on the CPU</summary>
+    public double LastMaskMilliseconds { get; private set; }
+    public int LastMaskFrames { get; private set; }
 
     private InpaintingMaskBuilder masks;
     private ComputeShader processing;
@@ -135,8 +138,12 @@ public class MIGANRunner : InpaintingRunner, IEffectHandler
 
         // This copies selection/masks before its first yield. Pipeline supplies
         // an immutable camera snapshot for the complete inference operation.
+        double maskStartedAt = Time.realtimeSinceStartupAsDouble;
+        int maskStartFrame = Time.frameCount;
         yield return masks.Build(yolo, depthBuffer, SelectedClasses, UseDepthFilter, DilationPixels, FeatherPixels,
             PersonOnlyForFieldOpacity ? FieldBuffer : null);
+        LastMaskMilliseconds = (Time.realtimeSinceStartupAsDouble - maskStartedAt) * 1000.0;
+        LastMaskFrames = Time.frameCount - maskStartFrame;
         if (!masks.HasTargets)
         {
             ClearOutput();

@@ -360,7 +360,11 @@ public class PreferenceStudy : MonoBehaviour, PoseRunner.IPersonBoneDr
         return true;
     }
 
-    /// <summary>World-space prompt above the pair, fixed in the room (the headset draws it over the video)</summary>
+    private const float PromptScale = 0.0008f;           // canvas units to metres at 1 m from the viewer
+    private const float PromptHeightUnits = 220f;
+    private const float PromptMarginMeters = 0.15f;      // gap between the persons' heads and the prompt's bottom edge
+
+    /// <summary>World-space prompt (the headset draws it over the video); <see cref="FollowPair"/> keeps it above the pair</summary>
     private void PlacePrompt()
     {
         var head = Camera.main;
@@ -372,8 +376,8 @@ public class PreferenceStudy : MonoBehaviour, PoseRunner.IPersonBoneDr
             canvas.renderMode = RenderMode.WorldSpace;
             canvas.sortingOrder = 100;
             var rect = (RectTransform)prompt.transform;
-            rect.sizeDelta = new Vector2(900f, 220f);
-            prompt.transform.localScale = Vector3.one * 0.0008f;
+            rect.sizeDelta = new Vector2(900f, PromptHeightUnits);
+            prompt.transform.localScale = Vector3.one * PromptScale;
             var background = new GameObject("Background", typeof(RectTransform), typeof(UnityEngine.UI.Image));
             background.transform.SetParent(prompt.transform, false);
             var backgroundRect = (RectTransform)background.transform;
@@ -396,8 +400,26 @@ public class PreferenceStudy : MonoBehaviour, PoseRunner.IPersonBoneDr
         var forward = Vector3.ProjectOnPlane(head.transform.forward, Vector3.up);
         if (forward.sqrMagnitude < 1e-4f) forward = Vector3.forward;
         forward.Normalize();
-        // 1 m ahead and 0.25 m above the eyes: above the persons' heads at the pair distance
+        // Until the pair is placed: 1 m ahead, 0.25 m above the eyes
         prompt.transform.SetPositionAndRotation(head.transform.position + forward * 1f + Vector3.up * 0.25f, Quaternion.LookRotation(forward));
+        prompt.transform.localScale = Vector3.one * PromptScale;
+    }
+
+    /// <summary>
+    /// Puts the prompt above the pair's heads, centred between the copies and facing the viewer, scaled with the viewer distance. It follows
+    /// the pair when it is moved (floor placement), so it never covers a body region being rated.
+    /// </summary>
+    private void FollowPair()
+    {
+        var head = Camera.main;
+        var root = splat != null ? splat.PlacementRoot : null;
+        if (head == null || root == null || !splat.Placed || !splat.Loaded) return;
+        var toPair = Vector3.ProjectOnPlane(root.position - head.transform.position, Vector3.up);
+        float distance = toPair.magnitude;
+        if (distance < 1e-3f) return;
+        float centre = SplatPlacement.LabelAbove(splat.HeightMeters, distance, PromptHeightUnits * PromptScale, PromptMarginMeters, out float scale);
+        prompt.transform.SetPositionAndRotation(root.position + Vector3.up * centre, Quaternion.LookRotation(toPair / distance));
+        prompt.transform.localScale = Vector3.one * (PromptScale * scale);
     }
 
     private void UpdatePrompt()
@@ -406,6 +428,7 @@ public class PreferenceStudy : MonoBehaviour, PoseRunner.IPersonBoneDr
         bool visible = Phase != StudyPhase.Idle;
         if (prompt.activeSelf != visible) prompt.SetActive(visible);
         if (!visible || promptText == null) return;
+        FollowPair();
         int total = session != null ? session.trials : Trials;
         string text;
         switch (Phase)

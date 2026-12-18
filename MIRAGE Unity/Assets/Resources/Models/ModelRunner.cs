@@ -74,6 +74,8 @@ public abstract class ModelRunner : MonoBehaviour
     protected RenderTexture outputTexture;
 
     public bool IsRunning { get { return modelRunning; } }
+    /// <summary>Main-thread time (ms) of the last complete schedule, summed over its frames: layer scheduling plus <see cref="PeekOutput"/></summary>
+    public double LastScheduleMilliseconds { get; private set; }
     public Texture OutputTexture { get { return outputTexture; } }
     [NonSerialized] public bool PublishOutputToUI = true;
 
@@ -261,17 +263,58 @@ public abstract class ModelRunner : MonoBehaviour
     /// </summary>
     protected void ProcessLayers()
     {
-        int i = 0;
-        while (layersPerFrame >= totalLayers || i < layersPerFrame)
+        if (budgetFrame != Time.frameCount)
         {
-            if (!schedule.MoveNext())
-            {
-                PeekOutput();
-                inferencePending = true;
-                return;
-            }
-            i++;
+            budgetFrame = Time.frameCount;
+            budgetUsed = 0;
         }
+        float limit = FrameSchedulingBudgetMilliseconds >= 0 ? FrameSchedulingBudgetMilliseconds
+            : UnityEngine.XR.XRSettings.isDeviceActive ? XrSchedulingBudgetMilliseconds : 0f;
+        // Another runner used this frame's budget: continue in the next frame
+        if (limit > 0 && budgetUsed >= limit) return;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        int i = 0;
+        try
+        {
+            while (layersPerFrame >= totalLayers || i < layersPerFrame)
+            {
+                if (!schedule.MoveNext())
+                {
+                    PeekOutput();
+                    inferencePending = true;
+                    LastScheduleMilliseconds = scheduledMilliseconds + watch.Elapsed.TotalMilliseconds;
+                    scheduledMilliseconds = -watch.Elapsed.TotalMilliseconds; // the finally block adds the time again
+                    return;
+                }
+                i++;
+                if (limit > 0 && (i & 7) == 0 && budgetUsed + watch.Elapsed.TotalMilliseconds >= limit) return;
+            }
+        }
+        finally
+        {
+            budgetUsed += watch.Elapsed.TotalMilliseconds;
+            scheduledMilliseconds += watch.Elapsed.TotalMilliseconds;
+        }
+    }
+
+    /// <summary>
+    /// Main-thread time per rendered frame that all runners together spend scheduling model layers (ms). The remaining layers of a model
+    /// are scheduled in the next frames, so a frame stays within the headset's frame time. Negative: <see cref="XrSchedulingBudgetMilliseconds"/>
+    /// while an XR display is active, no limit otherwise. 0: no limit.
+    /// </summary>
+    public static float FrameSchedulingBudgetMilliseconds = -1f;
+    public const float XrSchedulingBudgetMilliseconds = 5f;
+    private static int budgetFrame = -1;
+    private static double budgetUsed;
+    private double scheduledMilliseconds;
+
+    // Fast Enter Play Mode keeps static fields between play sessions
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetSchedulingBudget()
+    {
+        FrameSchedulingBudgetMilliseconds = -1f;
+        budgetFrame = -1;
+        budgetUsed = 0;
     }
 
     /// <summary>

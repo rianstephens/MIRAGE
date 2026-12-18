@@ -15,7 +15,7 @@ from ultralytics import YOLO
 YOLO("yolo26n-pose.pt").export(format="onnx")   # NMS-free end2end output (1, 300, 57)
 ```
 
-Both the default end2end export and dense exports (`end2end=False`, output `(1, 56, 8400)`) are detected automatically. The nano model (`n`, 12 MB) is enough for the skeleton; larger models give steadier keypoints for small or occluded persons.
+Both the default end2end export and dense exports (`end2end=False`, output `(1, 56, 8400)`) are detected automatically. Cut the TopK off an end2end export: `uv run --with onnx python Models/Pose/strip_pose_topk.py` keeps the one-to-one rows `(1, 8400, 56)` as output `one2one_rows` (the GPU TopK takes 15 of the model's 19 ms on an RTX 5090). The nano model (`n`, 12 MB) is enough for the skeleton; larger models give steadier keypoints for small or occluded persons.
 
 Check a file (`pip install onnx onnxruntime numpy`, `opencv-python` for the image):
 
@@ -44,9 +44,9 @@ Example (the supervisor's case): select **Belly**, drag the graph to opacity 1, 
 
 Per frame (only while a bone has DR), see `PoseRunner.cs`, `Skeleton.cs` and `BoneDrField.compute`:
 
-1. The pose model (YOLO26n-pose, 17 COCO keypoints) runs on the same camera snapshot as segmentation and depth (in parallel with them). The best 20 poses are read back (one small buffer).
+1. The pose model (YOLO26n-pose, 17 COCO keypoints) runs on the same camera snapshot as segmentation and depth (in parallel with them). Its candidate rows are read back without waiting for the GPU, and `CandidateSelector` keeps the best 20 on the CPU (score order; NMS for dense exports).
 2. Poses are tracked over frames (bounding box IoU) and their keypoints are smoothed with a One Euro filter (Casiez et al., CHI 2012). A person the model misses keeps its last pose for up to 5 frames while its DR fades out.
-3. With RTMW-m in `Assets/Resources/Models/Pose`, `WholeBodyRunner` crops each tracked person's box (padded 1.25 times, 3:4) on the GPU and reads 6 foot and 42 hand keypoints. YOLO pose stays the person detector and tracker, because RTMW is a top-down model. Setup: `uv run Models/Pose/fetch_rtmw_onnx.py`.
+3. With RTMW-m in `Assets/Resources/Models/Pose`, `WholeBodyRunner` crops each tracked person's box (padded 1.25 times, 3:4) on the GPU and reads 6 foot and 42 hand keypoints. YOLO pose stays the person detector and tracker, because RTMW is a top-down model. Setup: `uv run Models/Pose/fetch_rtmw_onnx.py` (it also runs `split_rtmw_convs.py`, which splits the head's 7x7 convolutions over their input channels for the GPU backend: same output, 7.4 instead of 9.9 ms).
 4. Each pose is assigned to a person instance of the YOLO segmentation (bounding box IoU). Only pixels of that person get bone DR.
 5. The field kernel computes the DR of every person pixel:
    - Bones: head (face centre to neck), chest and belly (upper and lower half of the shoulder-hip quadrilateral, the spine is their axis), upper arms, forearms, hands, thighs, shins, feet (15). The shoulders count as the neck joint, the hips as the pelvis joint. A hand runs from the wrist to the hand end and a foot from the ankle to the foot end.
@@ -80,6 +80,7 @@ Opacity now runs after the other image effects and multiplies their alpha, so bl
 
 - `Tests/Validate-BoneDr.ps1` (PowerShell 7) runs `Tests/BoneDrChecks.cs` on the CPU reference of the field: the example profile, no step above 0.1 DR between adjacent pixels (also with random bone values), constant DR stays constant, fade, hidden hips, One Euro filter, tracking, assignment and presets.
 - In Unity: **MIRAGE > Validate > Bone DR GPU and pose model check** compares the GPU field with the CPU reference and the Unity pose graph with onnxruntime on `Assets/Resources/Videos/test.jpg`.
+- In Unity: **MIRAGE > Validate > Detection selection (YOLO segmentation and pose, GPU)** checks `CandidateSelector` and runs the pose runner on frames of a test video (`Models/YOLO/extract_test_frames.py`): keypoints lie in their boxes, and with `-poseReference <end-to-end ONNX in Assets>` the poses equal the top rows of the uncut export.
 - In Unity: **MIRAGE > Validate > Whole-body keypoints (RTMW hands and feet, GPU)** compares `WholeBodyRunner` with onnxruntime (reference from `fetch_rtmw_onnx.py`): 48 of 48 keypoints within 1.49 px (mean 0.28 px), hand and foot ends within 1.06 px.
 
 ## Limitations

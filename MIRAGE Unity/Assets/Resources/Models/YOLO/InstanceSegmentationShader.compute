@@ -2,7 +2,7 @@
 #pragma kernel ClearInstanceMask
 //This shader looks assigns each pixel to the object with the highest mask confidence score and puts in the label ID
 // Input buffers
-StructuredBuffer<float> InputMasks;
+StructuredBuffer<float> MaskLogits; // (NumMasks + 1, LogitSize.y, LogitSize.x), row 0 is zero
 StructuredBuffer<float4> BoundingBoxes;
 StructuredBuffer<int> LabelIDs;
 StructuredBuffer<float> Scores;
@@ -17,6 +17,9 @@ uint MaskWidth;
 uint MaskHeight;
 uint NumMasks;
 float2 Scale;
+uint4 LogitSize; // prototype grid width, height; sampled width, height (without the letterbox padding)
+float4 LogitScaleBias; // source = pixel * xy + zw
+float LogitThreshold; // logit of the mask threshold
 
 [numthreads(8, 8, 1)]
 void ClearInstanceMask(uint3 id : SV_DispatchThreadID)
@@ -25,56 +28,51 @@ void ClearInstanceMask(uint3 id : SV_DispatchThreadID)
         OutputBuffer[id.y * MaskWidth + id.x] = int2(-1, -1);
 }
 
+// Pixel (x, y) of the masks: the bilinear Resize of the prototype logits (Functional.Interpolate, mode linear, PyTorch half pixel,
+// Unity Inference Engine Resize.compute). Sigmoid is monotonic, so the highest logit above LogitThreshold is the highest mask value above
+// the mask threshold.
+float SampleLogit(uint row, float2 source)
+{
+    float2 floorSource = floor(source);
+    float2 frac = source - floorSource;
+    int x0 = clamp((int)floorSource.x, 0, (int)LogitSize.z - 1), x1 = clamp((int)floorSource.x + 1, 0, (int)LogitSize.z - 1);
+    int y0 = clamp((int)floorSource.y, 0, (int)LogitSize.w - 1), y1 = clamp((int)floorSource.y + 1, 0, (int)LogitSize.w - 1);
+    uint offset = row * LogitSize.x * LogitSize.y;
+    float p00 = MaskLogits[offset + y0 * LogitSize.x + x0];
+    float p01 = MaskLogits[offset + y1 * LogitSize.x + x0];
+    float p10 = MaskLogits[offset + y0 * LogitSize.x + x1];
+    float p11 = MaskLogits[offset + y1 * LogitSize.x + x1];
+    return p00 * (1 - frac.x) * (1 - frac.y) + p01 * (1 - frac.x) * frac.y + p10 * frac.x * (1 - frac.y) + p11 * frac.x * frac.y;
+}
+
 [numthreads(8, 8, 1)]
 void InstanceSegmentation(uint3 id : SV_DispatchThreadID)
 {
-    // Check if within texture dimensions
     if (id.x >= MaskWidth || id.y >= MaskHeight)
         return;
 
+    float highestLogit = LogitThreshold;
+    int2 winningIDs = int2(-1, -1); // objectID, labelID
+    float2 pixel = float2(id.x, id.y);
+    float2 source = pixel * LogitScaleBias.xy + LogitScaleBias.zw;
 
-    float highestMaskValue = 0.0;
-    int2 winningIDs = int2(-1, -1); // First value is objectID, second is labelID
-
-    // Flip the y-coordinate (we dont do this we do it later to be in line with the other shaders)
-    uint flippedY = id.y;// + (MaskHeight-InputWidth);//MaskHeight - 1 - id.y;
-
-    // Iterate through all masks for this pixel position
     for (uint objectID = 0; objectID < NumMasks; objectID++)
     {
-        // Get bounding box and scale to mask dimensions
+        // Bounding box (model input pixels: centre, size) in mask pixels
         float4 bbox = BoundingBoxes[objectID];
-       // float2 scale = float2(float(MaskWidth) / float(OutputWidth),
-         //                   float(MaskHeight) / float(OutputHeight));
-
-
-        float2 bboxCenter = float2(bbox.x, bbox.y) * Scale;
-        float2 bboxSize = float2(bbox.z, bbox.w) * Scale;
-
-        // Calculate bbox bounds
+        float2 bboxCenter = bbox.xy * Scale;
+        float2 bboxSize = bbox.zw * Scale;
         float2 bboxMin = floor(bboxCenter - bboxSize * 0.5);
         float2 bboxMax = ceil(bboxCenter + bboxSize * 0.5);
-
-        // Check if current pixel is within bounds
-        float2 pixelPos = float2(id.x, flippedY);
-        bool isInBounds = (pixelPos.x >= bboxMin.x && pixelPos.x < bboxMax.x &&
-                          pixelPos.y >= bboxMin.y && pixelPos.y < bboxMax.y);
-
-        if (isInBounds)
+        if (any(pixel < bboxMin) || any(pixel >= bboxMax))
+            continue;
+        float logit = SampleLogit(objectID + 1, source); // row 0 of the logits is the zero row
+        if (logit > highestLogit)
         {
-            // Calculate index in the input masks buffer
-            uint inputIndex = objectID * (MaskWidth * MaskHeight) + flippedY * MaskWidth + id.x;
-            float maskValue = InputMasks[inputIndex];
-
-            // If this mask has a higher value
-            if (maskValue > highestMaskValue)
-            {
-                highestMaskValue = maskValue;
-                winningIDs = int2(objectID, LabelIDs[objectID]);
-            }
+            highestLogit = logit;
+            winningIDs = int2(objectID, LabelIDs[objectID]);
         }
     }
 
-    // Write both the mask index and label ID to the output buffer
     OutputBuffer[id.y * MaskWidth + id.x] = winningIDs;
 }

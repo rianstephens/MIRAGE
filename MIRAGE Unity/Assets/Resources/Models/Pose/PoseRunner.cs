@@ -12,14 +12,17 @@ using UnityEngine.Rendering;
 /// Model: an Ultralytics YOLO pose ONNX with COCO-17 keypoints, e.g. YOLO26n-pose (https://docs.ultralytics.com/tasks/pose/):
 ///     from ultralytics import YOLO
 ///     YOLO("yolo26n-pose.pt").export(format="onnx")    # NMS-free end2end output (1, 300, 57)
-/// End-to-end exports (1, Q, 6 + 51) and dense exports (end2end=False, (1, 5 + 51, anchors)) are detected automatically.
+/// End-to-end exports (1, Q, 6 + 51), dense exports (end2end=False, (1, 5 + 51, anchors)) and end-to-end exports cut before their TopK
+/// (output named <see cref="OneToOneOutput"/>: (1, anchors, 5 + 51) with corner boxes, Models/Pose/strip_pose_topk.py) are detected
+/// automatically. The cut export is about 5 times faster: Inference Engine's GPU TopK takes most of the end-to-end model's time.
 ///
 /// Setup (same as for the other models): drag the PoseEstimation prefab below the "Models" object and assign the ONNX to its
 /// Model Asset field. Without it MIRAGE works as before and the bone UI is hidden.
 ///
 /// Per frame, only while a bone has DR (executed by the <see cref="Pipeline"/>):
 /// 1. The model runs on the same immutable camera snapshot as segmentation and depth (in parallel with them).
-/// 2. The best <see cref="MaxDetections"/> poses are read back (one small buffer).
+/// 2. All candidate rows are read back without waiting; the best <see cref="MaxDetections"/> are selected on the CPU
+///    (<see cref="CandidateSelector"/>), so no GPU NMS or TopK stalls the main thread.
 /// 3. Poses are tracked over frames and their keypoints smoothed with a One Euro filter (<see cref="PoseTracker"/>).
 /// 4. Each tracked pose is assigned to a person instance of the segmentation by bounding box IoU.
 /// 5. <c>BoneDrField.compute</c> evaluates the DR of every pixel of these persons (<see cref="FieldBuffer"/>).
@@ -35,8 +38,10 @@ public class PoseRunner : ModelRunner
     private const string ComputeShaderPath = "Models/Pose/BoneDrField";
     /// <summary>Values per pose row read back: x1, y1, x2, y2, score, 17 x (x, y, visibility)</summary>
     public const int RowStride = 5 + Skeleton.KeypointValues;
+    /// <summary>Output name of an end-to-end export cut before its TopK (rows x1, y1, x2, y2, score, keypoints per anchor)</summary>
+    public const string OneToOneOutput = "one2one_rows";
     public const int MaxPersonsLimit = 16;
-    private const float LetterboxValue = 114f / 255f; // padding colour of the Ultralytics letterbox
+    public const float LetterboxValue = 114f / 255f; // padding colour of the Ultralytics letterbox
 
     [Tooltip("Minimum confidence of a detected pose")]
     [Range(0.05f, 0.95f)]
@@ -143,6 +148,10 @@ public class PoseRunner : ModelRunner
     private AsyncGPUReadbackRequest readback;
     private bool readbackPending;
     private float[] rows;
+    private int candidateCount;
+    private float candidateIou;
+    private readonly CandidateSelector selector = new CandidateSelector();
+    private int[] picked;
 
     private ComputeShader shader;
     private int fieldKernel;
@@ -281,21 +290,26 @@ public class PoseRunner : ModelRunner
         var probeInput = Functional.Pad(probe.AddInput(DataType.Float, new DynamicTensorShape(1, 3, scaledHeight, scaledWidth)), padding, LetterboxValue);
         var probeOutputs = Functional.Forward(model, probeInput);
         int[] dims = YOLOSegmentationRunner.ParseShapeDimensions(probeOutputs != null && probeOutputs.Length > 0 && probeOutputs[0] != null ? probeOutputs[0].ToString() : null);
+        bool oneToOne = model.outputs.Count > 0 && model.outputs[0].name == OneToOneOutput;
         ResolveLayout(dims, out bool endToEnd, out bool transpose);
+        if (oneToOne) { endToEnd = false; transpose = dims.Length >= 3 && dims[1] == RowStride && dims[2] != RowStride; }
 
         var graph = new FunctionalGraph();
         var input = Functional.Pad(graph.AddInput(DataType.Float, new DynamicTensorShape(1, 3, scaledHeight, scaledWidth)), padding, LetterboxValue);
         var raw = Functional.Forward(model, input)[0][0, .., ..];
-        FunctionalTensor corners, scores, poseRows;
-        float iou;
-        if (endToEnd)
+        FunctionalTensor poseRows;
+        if (oneToOne)
+        {
+            // (A, 56): x1, y1, x2, y2, score, keypoints of the one-to-one head; NMS-free, so the selection only ranks by score
+            poseRows = transpose ? Functional.Transpose(raw, 0, 1) : raw;
+            candidateIou = 1f;
+        }
+        else if (endToEnd)
         {
             // (Q, 57): x1, y1, x2, y2, score, class, keypoints
             var det = transpose ? Functional.Transpose(raw, 0, 1) : raw;
-            corners = det[.., 0..4];
-            scores = Functional.Reshape(det[.., 4..5], new[] { -1 });
-            poseRows = Functional.Concat(new[] { corners, det[.., 4..5], det[.., 6..(6 + Skeleton.KeypointValues)] }, 1);
-            iou = 1f; // NMS-free head: only removes rows below the score threshold
+            poseRows = Functional.Concat(new[] { det[.., 0..4], det[.., 4..5], det[.., 6..(6 + Skeleton.KeypointValues)] }, 1);
+            candidateIou = 1f; // NMS-free head: only removes rows below the score threshold
         }
         else
         {
@@ -308,19 +322,20 @@ public class PoseRunner : ModelRunner
                 -0.5f,  0f,    0.5f, 0f,
                  0f,   -0.5f,  0f,   0.5f
             });
-            corners = Functional.MatMul(det[.., 0..4], centerToCorners);
-            scores = Functional.Reshape(det[.., 4..5], new[] { -1 });
+            var corners = Functional.MatMul(det[.., 0..4], centerToCorners);
             poseRows = Functional.Concat(new[] { corners, det[.., 4..RowStride] }, 1);
-            iou = IouThreshold;
+            candidateIou = IouThreshold;
         }
-        var indices = Functional.Unsqueeze(Functional.NMS(corners, scores, iou, Mathf.Max(MinScore, 1e-5f)), -1);
-        var picked = Functional.Gather(poseRows, 0, Functional.BroadcastTo(indices, new[] { RowStride }));
-        // Zero rows (score 0) behind the detections give a fixed (MaxDetections, RowStride) output that is read back in one request
-        var zeros = Functional.Constant(new TensorShape(MaxDetections, RowStride), new float[MaxDetections * RowStride]);
-        var padded = Functional.Concat(new[] { picked, zeros }, 0);
-        runtimeModel = graph.Compile(padded[0..MaxDetections, ..]);
+        // Every candidate row (fixed shape) is read back; CandidateSelector picks the detections on the CPU
+        runtimeModel = graph.Compile(poseRows);
+        candidateCount = dims.Length >= 3 ? (transpose ? dims[2] : dims[1]) : -1; // rows after the optional transpose
+        if (candidateCount <= 0)
+            throw new InvalidOperationException("Pose: the number of candidate rows is unknown; export the ONNX with a fixed input size.");
+        if (!oneToOne && endToEnd)
+            Debug.Log("Pose: this end-to-end ONNX ends in a TopK that costs most of its GPU time. Run Models/Pose/strip_pose_topk.py once to remove it.", this);
 
-        rows = new float[MaxDetections * RowStride];
+        rows = new float[candidateCount * RowStride];
+        picked = new int[MaxDetections];
         PrepareField();
     }
 
@@ -398,14 +413,14 @@ public class PoseRunner : ModelRunner
             return;
         }
         readback.GetData<float>().CopyTo(rows);
+        int count = selector.Select(rows, candidateCount, RowStride, Mathf.Max(MinScore, 1e-5f), candidateIou, MaxDetections, picked);
 
         // Rows are in pixels of the letterboxed model input; store them in UV of the image (0-1, top-left origin)
         float su = 1f / Mathf.Max(1, scaledWidth), sv = 1f / Mathf.Max(1, scaledHeight);
-        for (int r = 0; r < MaxDetections; r++)
+        for (int p = 0; p < count; p++)
         {
-            int o = r * RowStride;
+            int o = picked[p] * RowStride;
             float score = rows[o + 4];
-            if (!(score >= MinScore)) continue; // also rejects NaN
             var detection = NextDetection();
             detection.X1 = rows[o] * su; detection.Y1 = rows[o + 1] * sv;
             detection.X2 = rows[o + 2] * su; detection.Y2 = rows[o + 3] * sv;

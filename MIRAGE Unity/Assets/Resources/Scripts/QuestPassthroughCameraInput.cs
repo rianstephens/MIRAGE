@@ -535,7 +535,9 @@ public class QuestPassthroughCameraInput : MonoBehaviour
             Debug.LogWarning("[MIRAGE QUEST_CAMERA] No passthrough camera image after " + StartupTimeout + " s. Check: Quest 3/3S on " +
                 "Horizon OS v74+, Meta Horizon Link v2.1+, Link app Settings > Beta: 'Developer Runtime Features' and 'Passthrough over " +
                 "Meta Quest Link' on (restart Unity after changing), OVRManager with Passthrough Camera Access enabled, " +
-                "Meta Quest Link set as the active OpenXR runtime.", this);
+                "Meta Quest Link set as the active OpenXR runtime. If it worked earlier in this Link session and the log shows " +
+                "'xrStartPassthroughCameraProviderMETAX1 failed with error XR_ERROR_RUNTIME_FAILURE', another process still holds the " +
+                "camera: quit Unity, restart the Meta Horizon Link app (or reconnect Link on the headset), then press Play again.", this);
             MirageDiagnostics.Record("input.quest_camera.no_image", "No passthrough camera image.", null, "error");
         }
         if (second != null && primary.Receiving && !second.Receiving && !warnedSecond && elapsed > StartupTimeout)

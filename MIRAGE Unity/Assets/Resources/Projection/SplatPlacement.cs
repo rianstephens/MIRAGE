@@ -51,6 +51,17 @@ public static class SplatPlacement
     }
 
     /// <summary>
+    /// Height above the floor (m) of the centre of a label above a standing person, and the label's scale. The scale is the viewer distance
+    /// (at least 0.5 m), so the label keeps the angular size it has at 1 m, where it is <paramref name="labelHeightAtOneMeter"/> tall. Its
+    /// bottom edge stays <paramref name="margin"/> above the person's top, so it never covers the head.
+    /// </summary>
+    public static float LabelAbove(float personHeight, float viewerDistance, float labelHeightAtOneMeter, float margin, out float scale)
+    {
+        scale = Math.Max(viewerDistance, 0.5f);
+        return personHeight + margin + 0.5f * labelHeightAtOneMeter * scale;
+    }
+
+    /// <summary>
     /// Distance along a unit ray from (<paramref name="ox"/>, <paramref name="oy"/>, <paramref name="oz"/>) to a vertical cylinder standing
     /// on the floor at (<paramref name="cx"/>, <paramref name="floorY"/>, <paramref name="cz"/>), the stand-in for the person's surface.
     /// Side and top are hit; +infinity for a miss or a ray that starts inside the cylinder.
