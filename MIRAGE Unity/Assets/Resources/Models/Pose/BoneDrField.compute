@@ -4,14 +4,14 @@
 // keep both in sync.
 //
 // For every pixel of the segmentation output that belongs to a person with an assigned pose:
-//   value_b = lerp(joint value at the nearer end of bone b, DR of bone b, g(min(1, u / fade))),  u = 2 min(t, 1 - t), g(x) = x (2 - x)
+//   value_b = lerp(joint value at the nearer end of bone b, DR of bone b, g(min(1, u / fade_b))),  u = 2 min(t, 1 - t), g(x) = x (2 - x)
 //   w_b     = c_b * exp(-(D_b - D_min + o_b) / s),  D_b = sqrt(d_b^2 + (s/2)^2),  o_b = distance beyond a shared joint along the axis
 //   DR      = sum(w_b value_b) / sum(w_b) * presence
 // t = position along the bone axis (0 start joint, 1 end joint), d_b = distance to the bone shape (0 inside a torso half),
 // s = boundary softness in pixels, c_b = bone confidence.
 // Output per pixel: x = opacity DR (0-1), y = blur DR (0-1), z = outline width (px), w = 1 if the pixel belongs to a posed person.
 
-#define NUM_BONES 11
+#define NUM_BONES 15
 #define BONE_STRIDE 6
 #define PART_BASE 1000
 #define MIN_FADE 0.1
@@ -26,8 +26,8 @@ StructuredBuffer<int> ObjectSlot;        // object index -> person slot, -1 if t
 // (slot * NUM_BONES + bone) * BONE_STRIDE: shape (a, b), shape (c, d), axis (start, end),
 // (confidence, 1 if the start joint is shared, 1 if the end joint is shared, 0), DR at the start joint, DR at the end joint
 StructuredBuffer<float4> Bones;
-StructuredBuffer<float4> SlotParams;     // per slot: x = boundary softness (px), y = presence (0-1), z = fade (0.1-1)
-StructuredBuffer<float4> BoneValues;     // per bone: opacity DR, blur DR, outline px
+StructuredBuffer<float4> SlotParams;     // per slot: x = boundary softness (px), y = presence (0-1)
+StructuredBuffer<float4> BoneValues;     // slot * NUM_BONES + bone: opacity DR, blur DR, outline px, fade (0.1-1) (per person: PoseRunner.PersonDr)
 RWStructuredBuffer<float4> Field;
 
 float SegmentDistanceSq(float2 p, float2 a, float2 b)
@@ -118,12 +118,13 @@ void BuildField(uint3 id : SV_DispatchThreadID)
                 continue;
             float length;
             float s = AxisParameter(p, Bones[baseIndex + 2], length);
-            // Beyond a shared joint the neighbouring bone takes over (free ends: hands, feet, hair stay with their bone)
+            // Beyond a shared joint the neighbouring bone takes over (free ends: fingers, feet, hair stay with their bone)
             float overshoot = (info.y * max(0.0, -s) + info.z * max(0.0, s - 1.0)) * length;
             float w = info.x * exp(-(distances[k] - minimum + overshoot) / softness);
             float t = saturate(s);
             float3 jointValue = t < 0.5 ? Bones[baseIndex + 4].xyz : Bones[baseIndex + 5].xyz;
-            accumulated += w * lerp(jointValue, BoneValues[k].xyz, RampWeight(t, parameters.z));
+            float4 boneValue = BoneValues[(uint)slot * NUM_BONES + k];
+            accumulated += w * lerp(jointValue, boneValue.xyz, RampWeight(t, boneValue.w));
             weightSum += w;
         }
         if (weightSum > 0)

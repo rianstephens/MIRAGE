@@ -44,16 +44,18 @@ Example (the supervisor's case): select **Belly**, drag the graph to opacity 1, 
 
 Per frame (only while a bone has DR), see `PoseRunner.cs`, `Skeleton.cs` and `BoneDrField.compute`:
 
-1. The pose model runs on the same camera snapshot as segmentation and depth (in parallel with them). The best 20 poses are read back (one small buffer).
+1. The pose model (YOLO26n-pose, 17 COCO keypoints) runs on the same camera snapshot as segmentation and depth (in parallel with them). The best 20 poses are read back (one small buffer).
 2. Poses are tracked over frames (bounding box IoU) and their keypoints are smoothed with a One Euro filter (Casiez et al., CHI 2012). A person the model misses keeps its last pose for up to 5 frames while its DR fades out.
-3. Each pose is assigned to a person instance of the YOLO segmentation (bounding box IoU). Only pixels of that person get bone DR.
-4. The field kernel computes the DR of every person pixel:
-   - Bones: head (face centre to neck), chest and belly (upper and lower half of the shoulder-hip quadrilateral, the spine is their axis), upper arms, forearms, thighs, shins. The shoulders count as the neck joint, the hips as the pelvis joint.
+3. With RTMW-m in `Assets/Resources/Models/Pose`, `WholeBodyRunner` crops each tracked person's box (padded 1.25 times, 3:4) on the GPU and reads 6 foot and 42 hand keypoints. YOLO pose stays the person detector and tracker, because RTMW is a top-down model. Setup: `uv run Models/Pose/fetch_rtmw_onnx.py`.
+4. Each pose is assigned to a person instance of the YOLO segmentation (bounding box IoU). Only pixels of that person get bone DR.
+5. The field kernel computes the DR of every person pixel:
+   - Bones: head (face centre to neck), chest and belly (upper and lower half of the shoulder-hip quadrilateral, the spine is their axis), upper arms, forearms, hands, thighs, shins, feet (15). The shoulders count as the neck joint, the hips as the pelvis joint. A hand runs from the wrist to the hand end and a foot from the ankle to the foot end.
+   - Hand and foot ends: with RTMW-m (`WholeBodyRunner`, optional) the hand end is the wrist plus twice the offset to the confidence-weighted centroid of the 20 finger keypoints, and the foot end is the weighted mean of the big and small toe. The weight rises from 0 to 1 as the mean keypoint score goes from 0.3 to 0.5, and the end blends with the fallback by that weight: the hand extends the forearm by 0.74 and the foot extends the shin by 0.25 of its length (Winter, 2009). Ends are smoothed with a One Euro filter, and a missed end fades by 0.6 per frame.
    - Joint value = confidence-weighted mean of the bones meeting at that joint.
-   - Along a bone the DR ramps from the joint value to the bone's own value at its centre with `g(x) = x (2 - x)` over the fade part of each half bone (no crease at the centre).
+   - Along a bone the DR ramps from the joint value to the bone's own value at its centre with `g(x) = x (2 - x)` over the fade part of each half bone (no crease at the centre). Each bone has its own fade (`BoneValues.w`); the bone card sets one fade for all bones, and the preference study sets one per region.
    - Where unrelated bones touch (an arm in front of the torso) the bones blend over about 2% of the person's height. Beyond a shared joint the neighbouring bone takes over; hands, feet and hair stay with their bone.
    - Keypoints with visibility between 0.25 and 0.5 fade in, so bones do not switch on and off.
-5. The Opacity, Gaussian blur and Outline effects read the field and combine it with their class settings (stronger DR wins):
+6. The Opacity, Gaussian blur and Outline effects read the field and combine it with their class settings (stronger DR wins):
    - **Opacity**: whole persons are inpainted while bones use opacity; every person pixel is drawn again with opacity `1 - bone opacity DR`.
    - **Blur**: sigma `16 * blur DR` (the limits of the blur effect), radius `3 sigma` (max 30).
    - **Outline**: white, drawn outside the person, its width follows the field (tapered); widths below 3 px are drawn translucent.
@@ -78,6 +80,7 @@ Opacity now runs after the other image effects and multiplies their alpha, so bl
 
 - `Tests/Validate-BoneDr.ps1` (PowerShell 7) runs `Tests/BoneDrChecks.cs` on the CPU reference of the field: the example profile, no step above 0.1 DR between adjacent pixels (also with random bone values), constant DR stays constant, fade, hidden hips, One Euro filter, tracking, assignment and presets.
 - In Unity: **MIRAGE > Validate > Bone DR GPU and pose model check** compares the GPU field with the CPU reference and the Unity pose graph with onnxruntime on `Assets/Resources/Videos/test.jpg`.
+- In Unity: **MIRAGE > Validate > Whole-body keypoints (RTMW hands and feet, GPU)** compares `WholeBodyRunner` with onnxruntime (reference from `fetch_rtmw_onnx.py`): 48 of 48 keypoints within 1.49 px (mean 0.28 px), hand and foot ends within 1.06 px.
 
 ## Limitations
 

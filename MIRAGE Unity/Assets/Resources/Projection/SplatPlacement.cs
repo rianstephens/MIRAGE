@@ -24,6 +24,33 @@ public static class SplatPlacement
     }
 
     /// <summary>
+    /// Point where a ray from (<paramref name="ox"/>, <paramref name="oy"/>, <paramref name="oz"/>) along (<paramref name="dx"/>,
+    /// <paramref name="dy"/>, <paramref name="dz"/>) meets the floor plane y = <paramref name="floorY"/>. False when the ray does not point
+    /// down, starts below the floor, or meets the floor further than <paramref name="maxDistance"/> (horizontal) from its origin.
+    /// </summary>
+    public static bool FloorHit(float ox, float oy, float oz, float dx, float dy, float dz, float floorY, float maxDistance,
+                                out float x, out float z)
+    {
+        x = ox;
+        z = oz;
+        double height = oy - (double)floorY;
+        if (dy >= -1e-4f || height <= 0.0) return false;
+        double t = height / -dy;
+        double hx = dx * t, hz = dz * t;
+        if (hx * hx + hz * hz > maxDistance * (double)maxDistance) return false;
+        x = (float)(ox + hx);
+        z = (float)(oz + hz);
+        return true;
+    }
+
+    /// <summary>Yaw (degrees, as <see cref="InFront"/>) that turns the person's front (+z) at (x, z) toward the viewer at (headX, headZ)</summary>
+    public static float FacingYaw(float x, float z, float headX, float headZ)
+    {
+        double fx = headX - (double)x, fz = headZ - (double)z;
+        return fx * fx + fz * fz < 1e-8 ? 0f : (float)(Math.Atan2(fx, fz) * 180.0 / Math.PI);
+    }
+
+    /// <summary>
     /// Distance along a unit ray from (<paramref name="ox"/>, <paramref name="oy"/>, <paramref name="oz"/>) to a vertical cylinder standing
     /// on the floor at (<paramref name="cx"/>, <paramref name="floorY"/>, <paramref name="cz"/>), the stand-in for the person's surface.
     /// Side and top are hit; +infinity for a miss or a ray that starts inside the cylinder.

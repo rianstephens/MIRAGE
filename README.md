@@ -15,7 +15,7 @@ This repository ([rianstephens/MIRAGE](https://github.com/rianstephens/MIRAGE)) 
 | Feature | What it does | Model (optional) | Details |
 |---|---|---|---|
 | **Body region DR** | Opacity, blur and outline per body region (head, arms, legs, glasses, shirt, shoes, shorts; regions of Rixen et al., CHI '21), set with a 2D opacity/blur graph and an outline slider | SCHP (LIP) or SegFormer-B0 (ATR) | [Models/SCHP/README.md](Models/SCHP/README.md) |
-| **Bone-gradient DR** | Opacity, blur and outline per bone of the skeleton (head, chest, belly, upper arms, forearms, thighs, shins) that blend smoothly into each other over the body, e.g. no DR at the head, full DR at the belly, none at the legs | YOLO26n-pose | [Models/Pose/README.md](Models/Pose/README.md) |
+| **Bone-gradient DR** | Opacity, blur and outline per bone of the skeleton (head, chest, belly, upper arms, forearms, hands, thighs, shins, feet) that blend smoothly into each other over the body, e.g. no DR at the head, full DR at the belly, none at the legs | YOLO26n-pose, optional RTMW-m for hands and feet | [Models/Pose/README.md](Models/Pose/README.md) |
 | **Face-gradient DR** | Opacity, blur and outline per face region (forehead, brows, eyes, nose, cheeks, mouth, chin) that blend smoothly into each other, e.g. full DR at the mouth fading out into cheeks and chin | MediaPipe Face Landmarker + YOLO26n-pose | [Models/Face/README.md](Models/Face/README.md) |
 | **Combined DR** | Body regions, bone gradients and face gradients work at the same time; per pixel and effect the stronger DR wins. Blur and opacity on the same region now combine (before, the blur hid the opacity). | – | [Effects](#available-effects) |
 | **Live Quest 3 / 3S** | The headset's front camera is the input (Passthrough Camera API over Meta Horizon Link); the DR video is shown in the headset, registered to the world; the DR settings are changed on the PC screen (or in the headset with a controller) | – | [Meta Quest 3 / 3S over Link](#meta-quest-3--3s-over-link-vr-scene) |
@@ -112,6 +112,15 @@ End-to-end and dense pose exports with the 17 COCO keypoints are detected automa
 python Models/Pose/check_pose_onnx.py path/to/yolo26n-pose.onnx path/to/image.jpg
 ```
 
+### Pose (RTMW whole-body)
+Optional. RTMW-m measures where the hands and feet end, so the hand and foot bones follow the fingers and toes. Without it, they extend the forearm and shin. Download, verify and copy the ONNX export from OpenMMLab (Apache-2.0, 129 MB) and compare it with onnxruntime on `test.jpg`:
+
+```bash
+uv run Models/Pose/fetch_rtmw_onnx.py
+```
+
+The script writes `Assets/Resources/Models/Pose/rtmw-m_wholebody_256x192.onnx`. The pipeline adds `WholeBodyRunner` to `PoseEstimation` when that file exists. In Unity, **MIRAGE > Validate > Whole-body keypoints (RTMW hands and feet, GPU)** compares the Unity graph with onnxruntime.
+
 ## Scenes
 
 | Scene (`Assets/Resources/Scenes/Pipeline/`) | Use |
@@ -155,20 +164,49 @@ Bones without DR count as 0, so setting only **Belly** to opacity 1 gives: head 
 On the same page tick **Face (gradient)**. The card shows a front view of the face with ten regions (forehead, brows, eyes, nose, cheeks, mouth, chin; the person's left is on the right). Selection, the opacity/blur graph, the outline slider, **Fade**, **All** / **None** / **Reset** work as on the bone card. Regions without DR count as 0, so mouth 1 fades out into cheeks, nose and chin. Faces are found from the poses (nose and eyes) and tracked with the face landmarks. Face DR and bone DR share one field; per pixel the stronger DR wins. Setup, the field and limitations: [Models/Face/README.md](Models/Face/README.md).
 
 ### Parameter space
-For optimisation studies, such as human-in-the-loop Bayesian optimisation, the DR of people has 86 parameters. The table leaves out the effects of the whole person class (opacity, blur, Kuwahara, colour, outline and inpainting on the person card).
+For optimisation studies, such as human-in-the-loop Bayesian optimisation, the DR of people has 98 parameters. The table leaves out the effects of the whole person class (opacity, blur, Kuwahara, colour, outline and inpainting on the person card).
 
 | Mechanism | Items | Parameters | Total |
 |---|---|---|---|
 | Body regions | 7: head, arms, legs, glasses, shirt, shoes, shorts | opacity, blur and outline per item | 21 |
-| Bones | 11: head, chest, belly, left and right upper arm, forearm, thigh and shin | opacity, blur and outline per item, one fade | 34 |
+| Bones | 15: head, chest, belly, left and right upper arm, forearm, hand, thigh, shin and foot | opacity, blur and outline per item, one fade | 46 |
 | Face regions | 10: forehead, left and right brow, eye and cheek, nose, mouth, chin | opacity, blur and outline per item, one fade | 31 |
 
-Opacity and blur range from 0 to 1 in steps of 0.01 (blur 1 is a Gaussian sigma of 16 px). Outline ranges from 0 to 50 px in whole pixels. Fade ranges from 0.1 to 1. Presets store all 86 values (`MiragePresetStore`).
+Opacity and blur range from 0 to 1 in steps of 0.01 (blur 1 is a Gaussian sigma of 16 px). Outline ranges from 0 to 50 px in whole pixels. Fade ranges from 0.1 to 1. Presets store all 98 values (`MiragePresetStore`).
 
 A Gaussian process needs about 10 evaluations per dimension ([Loeppky et al., 2009](https://doi.org/10.1198/TECH.2009.08040)). A headset session gives about 40 to 60 judgements, so an optimisation should use 4 to 8 parameters. Use one mechanism per study, because the three mechanisms overlap and the stronger DR wins per pixel. Fix the outline at 0 and the fade at 1, tie left and right items, and keep the items the research question targets.
 
 ### Random allocation
-**DR: Random** in the [headset options](#headset-options) draws a random point of this space for the regions, bones and face regions the scene offers (`RandomDr`). It leaves all outlines at 0, so it draws 58 of the 86 parameters: opacity and blur per item and the two fades. Each parameter is applied with probability p (`ResolutionPanel.RandomDrProbability`, default 0.5). An applied parameter gets a level drawn uniformly from its steps: opacity and blur 0.01 to 1, fade 0.1 to 1. A parameter that is not applied has no DR, and a fade that is not applied stays at 1. Each press uses a new seed. The seed is logged (`[MIRAGE RANDOM_DR]`) and names the result (`Random DR <seed>`), so **Save preset** in the help window (F1) can keep it. Every parameter takes the same two draws in a fixed order, so a seed gives each parameter the same level in every scene and for every p. Raising p only adds parameters. **DR: Reset** removes all effect cards, including cards that Random did not create.
+**DR: Random** in the [headset options](#headset-options) draws a random point of this space for the regions, bones and face regions the scene offers (`RandomDr`). It leaves all outlines at 0, so it draws 66 of the 98 parameters: opacity and blur per item and the two fades. Each parameter is applied with probability p (`ResolutionPanel.RandomDrProbability`, default 0.5). An applied parameter gets a level drawn uniformly from its steps: opacity and blur 0.01 to 1, fade 0.1 to 1. A parameter that is not applied has no DR, and a fade that is not applied stays at 1. Each press uses a new seed. The seed is logged (`[MIRAGE RANDOM_DR]`) and names the result (`Random DR <seed>`), so **Save preset** in the help window (F1) can keep it. Every parameter takes the same two draws in a fixed order, so a seed gives each parameter the same level in every scene and for every p. Raising p only adds parameters. **DR: Reset** removes all effect cards, including cards that Random did not create.
+
+### Preference BO
+The preference study finds the bone DR a participant prefers with preferential Bayesian optimisation. The participant sees two copies of the [Gaussian splat person](#gaussian-splat-person) side by side, each with a different DR, and presses **X** (left controller) for the left person or **A** (right controller) for the right person. The next pair follows. Both copies go through the pipeline like physical people.
+
+The space `opacity12` has 12 parameters (`PreferenceSpace`, `PreferenceBO/mirage_pbo/space.py`): an opacity DR and a gradient fade for each of six body regions. Every bone of a region gets the region's opacity and fade.
+
+| Region | Bones | Opacity | Fade |
+|---|---|---|---|
+| head | head | 0 to 1 | 0.1 to 1 |
+| torso | chest, belly | 0 to 1 | 0.1 to 1 |
+| arms | left and right upper arm and forearm | 0 to 1 | 0.1 to 1 |
+| hands | left and right hand | 0 to 1 | 0.1 to 1 |
+| legs | left and right thigh and shin | 0 to 1 | 0.1 to 1 |
+| feet | left and right foot | 0 to 1 | 0.1 to 1 |
+
+The fade parameters are named `<region>_fade`. Opacity 0 is no DR and 1 removes the region. The fade sets how much of each half bone ramps into the neighbouring joint value. The field shader reads one fade per bone (`BoneValues.w` in `BoneDrField.compute`). The fade starts at 0.1 because the shader treats smaller fades as 0.1. Blur, outlines, body region DR and face DR stay off during the study.
+
+The hands and feet are separate regions. YOLO26n-pose has 17 COCO keypoints, which end at the wrists and ankles. RTMW-m ([Jiang et al., 2024](https://arxiv.org/abs/2407.08634), OpenMMLab, Apache-2.0) adds 21 keypoints per hand and 3 per foot. YOLO pose still finds and tracks the persons, because RTMW is a top-down model that needs a person box. RTMW runs on each tracked person's box and gives the hand end (the wrist plus twice the offset to the centroid of the finger keypoints) and the foot end (the mean of the toe keypoints). Without RTMW, or when its keypoints score below 0.3, the hand extends the forearm by 0.74 of its length and the foot extends the shin by 0.25 ([Winter, 2009](https://doi.org/10.1002/9780470549148)). Setup: [Pose (RTMW whole-body)](#pose-rtmw-whole-body).
+
+The BO service (`PreferenceBO/`, Python, [BoTorch](https://botorch.org/)) models the choices with a Gaussian process preference model (`PairwiseGP`, probit likelihood, Laplace approximation). The first max(4, 12) = 12 pairs come from a scrambled Sobol design. Every later pair maximises the expected utility of the best option (EUBO, [Lin et al., 2022](https://proceedings.mlr.press/v151/lin22a.html)). The service draws which option appears on the left from the session seed. It logs every pair, choice, response time and estimate to `PreferenceBO/logs/<time>_<participant>_seed<seed>.jsonl` (ignored by git). In simulated sessions (`mirage-pbo simulate`, seed 1, probit noise 0.1), the estimate lay 0.116 after 60 comparisons and 0.098 after 100 comparisons from the simulated optimum (RMS distance as a share of each range). A random point lies 0.41 from it. A session therefore has 100 trials by default.
+
+Run a session:
+
+1. Start the service: `cd PreferenceBO`, then `uv run mirage-pbo serve` ([uv](https://docs.astral.sh/uv/) installs Python 3.12, PyTorch and BoTorch on the first run).
+2. Open `VR Study.unity` (or the VR scene) and press **Play**. Set the participant code, seed and number of trials on the **Preference Study** object (defaults: P00, a new seed per session, 100 trials).
+3. In the [headset options](#headset-options), press **Pref. BO: Start**. The two persons appear 2.5 m in front of the viewer, 1.2 m apart (`SplatPerson.PairDistanceMeters`, `PairSpacingMeters`). To put them elsewhere, press **Splat: Floor**, point a controller at the floor and pull the trigger: the pair's centre moves there, facing you. Press **Floor** again to end the placement mode. **Move here** returns to the placement in front of you. A prompt above them asks for the choice after 2 s of viewing (`PreferenceStudy.MinViewSeconds`). Between pairs both persons disappear for 0.75 s (`BlankSeconds`). The arrow keys choose on the PC.
+4. While the study runs, the settings panel shows a bone card with every bone at full opacity. These values switch the field effects on; each person's DR replaces them. **Pref. BO: Stop** ends the session early. At the end the console shows the estimated optimum (`[MIRAGE PBO]`), and the effect setup is reset.
+
+Each detected person gets the DR of the copy whose projected centre is nearest to its bounding box centre (`PreferenceSpace.Side`). Persons further than half the copy distance from both copies, such as the experimenter, get no DR. The status line in the headset options shows the persons matched to each side (in stereo each copy appears once per eye). The choice log records these counts, so trials in which a copy was not detected can be excluded.
 
 ## Meta Quest 3 / 3S over Link (VR scene)
 
@@ -182,6 +220,9 @@ MIRAGE runs on the PC. The headset is connected with a Link cable; its left fron
 5. Copy the ONNX files into the project and assign them in `VR.unity` (see [Models](#models)).
 
 `VR.unity` is already prepared. **MIRAGE > Prepare VR > Quest headset** re-applies the setup at any time: headset camera as the only input (test video and webcam off), pose model below `Models`, the DR video visible everywhere with soft edges, black around it, resolution profiles, and the settings on the PC screen.
+
+### VR Study scene
+`VR Study.unity` holds only what the [preference study](#preference-bo) needs: the Quest camera input and XR rig, YOLO segmentation, depth, pose with RTMW whole-body, MI-GAN inpainting, the output, the headset options (resolution, splat placement, **Pref. BO: Start / Stop**) and the **Preference Study** object. Body part parsing, face DR and the FPS and debug overlays are removed. **MIRAGE > Prepare VR > VR Study scene** rebuilds it from `VR.unity` (batch: `-executeMethod MirageStudyScene.BuildBatch`), so run it again after changing the VR scene.
 
 ### Each session
 1. Connect the cable, put the headset on and start Link.
@@ -205,7 +246,7 @@ Below the settings panel (open the settings with Esc in the Game view, B on the 
 - **DR patch margin -/+** and **DR patch fade -/+** for the DR patches view;
 - **Settings: PC screen / Headset** (same as F2);
 - **Eyes: Mono / Stereo**: one camera for both eyes, or one camera per eye ([below](#mono-and-stereo)). Like the resolution, the choice applies the DR settings and restarts the scene;
-- **Splat: Off / On / Move here**: a Gaussian splat scan of a person on the floor in front of you ([below](#gaussian-splat-person));
+- **Splat: Off / On / Move here / Floor**: a Gaussian splat scan of a person on the floor in front of you ([below](#gaussian-splat-person));
 - **DR: Random / Reset**: **Random** replaces the effect cards with a random allocation of the person DR space without outlines ([below](#random-allocation)), and the line beside it shows the seed and the number of applied parameters. **Reset** removes all effect cards. Both keep the layers and model update rates and apply at once;
 - **Resolution** (below).
 
@@ -313,7 +354,7 @@ Setup:
 
 The folder `StreamingAssets/Splats/` is in `.gitignore`. A splat scan identifies the person. Get their consent before scanning and using it, keep it on the local machine, and do not commit or share it.
 
-Use: **Splat: Off / On / Move here** in the [headset options](#headset-options). **On** places the person on the floor 1.5 m in front of you, facing you. The person stays at that spot in the room while you walk around it. **Move here** places it in front of you again. The status line beside the buttons shows the number of splats, the height and the distance, or why the splat is not shown. The choice is remembered (`MIRAGE.Splat`).
+Use: **Splat: Off / On / Move here / Floor** in the [headset options](#headset-options). **On** places the person on the floor 1.5 m in front of you, facing you. The person stays at that spot in the room while you walk around it. **Move here** places it in front of you again. **Floor** switches the placement mode: each trigger press with a controller pointing at the floor (up to 8 m away, `SplatPerson.MaxPlacementMeters`) puts the person, or the pair's centre, at that point, facing you. The status line beside the buttons shows the number of splats, the height and the distance, or why the splat is not shown. The choice is remembered (`MIRAGE.Splat`).
 
 How it works (`SplatPerson`, `QuestPassthroughCameraInput`, `StereoCompose.compute`):
 1. The headset never draws the splat. For each camera frame, MIRAGE renders the splat from that camera's capture pose and lens (an off-axis frustum from MRUK's lens model) with [aras-p/UnityGaussianSplatting](https://github.com/aras-p/UnityGaussianSplatting) v2.0.0 (MIT).
@@ -395,7 +436,7 @@ MIRAGE uses Unity Inference Engine (`com.unity.ai.inference` 2.6.1, formerly Sen
 
 ## Validation
 
-- **Offline checks** (no Unity needed; PowerShell 7 executes them, Windows PowerShell 5.1 only compiles): shaders, runtime, presets, UI, usability, and the bone-gradient field — see [Tests/README.md](Tests/README.md). `Tests/Validate-Projection.ps1` checks the DR patch placement: grid, crop, hole filling, depth edges and a synthetic arm seen by both eyes, and the round margin and fade of the patch mask (also in Unity: **MIRAGE > Validate > DR patch alignment checks (lens model, depth placement)**). `Tests/Validate-PresetsUi.ps1` also checks the random allocation (58 parameters, no outlines, levels on their steps, one allocation per seed, monotone in p, an applied share of 0.5 at p = 0.5 over 400 seeds) and the Random and Reset path of the settings (also in Unity: **MIRAGE > Validate > Random DR checks**, sampler only). `Tests/Validate-BoneDr.ps1` checks the bone DR field (CPU reference of the shader): the example profile, no step above 0.1 DR between neighbouring pixels, constant DR preserved, fade, hidden hips, One Euro filter, tracking, assignment and presets.
+- **Offline checks** (no Unity needed; PowerShell 7 executes them, Windows PowerShell 5.1 only compiles): shaders, runtime, presets, UI, usability, and the bone-gradient field — see [Tests/README.md](Tests/README.md). `Tests/Validate-Projection.ps1` checks the DR patch placement: grid, crop, hole filling, depth edges and a synthetic arm seen by both eyes, and the round margin and fade of the patch mask (also in Unity: **MIRAGE > Validate > DR patch alignment checks (lens model, depth placement)**). `Tests/Validate-PresetsUi.ps1` also checks the random allocation (66 parameters, no outlines, levels on their steps, one allocation per seed, monotone in p, an applied share of 0.5 at p = 0.5 over 400 seeds) and the Random and Reset path of the settings (also in Unity: **MIRAGE > Validate > Random DR checks**, sampler only). `Tests/Validate-BoneDr.ps1` checks the bone DR field (CPU reference of the shader): the example profile, no step above 0.1 DR between neighbouring pixels, constant DR preserved, fade, hidden hips, One Euro filter, tracking, assignment and presets.
 - **In Unity (graphics device needed):** **MIRAGE > Validate > Effect colour round trip** (an effect redraws frame pixels in the frame's colour; batch: `-executeMethod Mirage.Validation.EffectColorValidation.RunBatch`), **MIRAGE > Validate > Inpainting GPU smoke tests** (batch: `Mirage.Validation.InpaintingGpuValidation.RunBatch`) and **MIRAGE > Validate > Bone DR GPU and pose model check** (compares the bone field shader with its CPU reference, and the Unity pose graph with onnxruntime on `Assets/Resources/Videos/test.jpg`, a local image with one person that you provide; skipped without it) and **MIRAGE > Validate > Face DR checks (CPU, GPU field, face runner)** (region layout, field continuity, the face field shader against its CPU reference, and the face runner against onnxruntime on the same image) and **MIRAGE > Validate > DR patch view checks (mask, layers, projection shader)** (the patch mask shader against its CPU reference, the choice of canvas layers, and the alpha of the projection shader with and without the mask) and **MIRAGE > Validate > Splat person checks (placement, rendering, compose, patch mask)** (loads the splat file, renders it from a camera in front of and behind the person, checks the floor contact, height and centre in the image, the composite in mono and stereo, the patch mask, the cylinder depth and the surface depth from the splat centres (inside the person, down to the floor, behind the cylinder at the chest), and writes `front.png`, `back.png` and `composite.png` to `Logs/SplatPersonValidation` for a visual check). `Tests/Validate-Projection.ps1` also checks the splat placement geometry and `SplatPlyPrepare`.
 
 These checks do not replace testing a scene with the real models, recorded videos and the target hardware.

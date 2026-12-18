@@ -23,7 +23,9 @@ using UnityEngine.Rendering;
 /// 3. Poses are tracked over frames and their keypoints smoothed with a One Euro filter (<see cref="PoseTracker"/>).
 /// 4. Each tracked pose is assigned to a person instance of the segmentation by bounding box IoU.
 /// 5. <c>BoneDrField.compute</c> evaluates the DR of every pixel of these persons (<see cref="FieldBuffer"/>).
-/// 6. The optional face stage (<see cref="FaceRunner"/>) adds the face-gradient DR of these persons to the same field.
+/// 6. Before step 5, the optional whole-body stage (<see cref="WholeBodyRunner"/>, RTMW) sets where the hands and feet of the tracked
+///    persons end; without it the hand and foot bones extend the forearms and shins.
+/// 7. The optional face stage (<see cref="FaceRunner"/>) adds the face-gradient DR of these persons to the same field.
 /// The Opacity, Gaussian blur and Outline effects read the field (SegmentationCommon.hlsl) and combine it with the DR of their class
 /// settings (the stronger DR wins), so bone gradients, face gradients and body region DR can be used at the same time.
 /// </summary>
@@ -105,9 +107,30 @@ public class PoseRunner : ModelRunner
     public float MaxOutlinePx { get; private set; }
     public bool HasBoneDr => UsesOpacity || UsesBlur || UsesOutline;
 
+    /// <summary>
+    /// DR of one person instead of the bone DR settings, e.g. a different setting per Gaussian splat copy in the preference study
+    /// (<see cref="PreferenceStudy"/>). Called for every person in the field.
+    /// </summary>
+    public interface IPersonBoneDr
+    {
+        /// <param name="track">The person, bounding box and keypoints in pixels of the field</param>
+        /// <param name="fieldContentSize">Size of the field's content (the segmentation output without padding) in pixels</param>
+        /// <param name="frameId">Camera frame of the segmentation output the field is built for</param>
+        /// <param name="boneChannels">Filled with BoneCount x (opacity, blur, outline)</param>
+        /// <param name="boneFades">Filled with the gradient fade of every bone (BoneCount, clamped to MinFade-MaxFade)</param>
+        /// <returns>False to use the bone DR settings for this person</returns>
+        bool TryGetPersonDr(PoseTrack track, Vector2 fieldContentSize, long frameId, float[] boneChannels, float[] boneFades);
+    }
+
+    /// <summary>Per-person DR (null: every person gets the bone DR settings). The settings' flags (UsesOpacity, ...) still decide
+    /// which effects read the field, so they must cover every effect the per-person values use.</summary>
+    public IPersonBoneDr PersonDr { get; set; }
+
     private readonly BoneDrValue[] boneValues = new BoneDrValue[Skeleton.BoneCount];
-    private readonly Vector4[] boneVectors = new Vector4[Skeleton.BoneCount];
     private readonly float[] boneChannels = new float[Skeleton.BoneCount * Skeleton.Channels];
+    private readonly float[] personChannels = new float[Skeleton.BoneCount * Skeleton.Channels];
+    private readonly float[] personFades = new float[Skeleton.BoneCount];
+    private Vector4[] slotBoneValues;
     private readonly float[] startValues = new float[Skeleton.BoneCount * Skeleton.Channels];
     private readonly float[] endValues = new float[Skeleton.BoneCount * Skeleton.Channels];
     private readonly PoseTracker tracker = new PoseTracker();
@@ -132,6 +155,7 @@ public class PoseRunner : ModelRunner
     private int[] objectSlots, objectToTrack;
     private readonly PoseTrack[] slotTracks = new PoseTrack[MaxPersonsLimit];
     private FaceRunner face;
+    private WholeBodyRunner wholeBody;
 #endregion
 
 #region Bone DR settings
@@ -147,7 +171,6 @@ public class PoseRunner : ModelRunner
             value.Blur = Mathf.Clamp(value.Blur, 0f, 1f);
             value.Outline = Mathf.Clamp(value.Outline, 0f, 100f);
             boneValues[b] = value;
-            boneVectors[b] = new Vector4(value.Opacity, value.Blur, value.Outline, 0f);
             boneChannels[b * 3] = value.Opacity;
             boneChannels[b * 3 + 1] = value.Blur;
             boneChannels[b * 3 + 2] = value.Outline;
@@ -178,7 +201,23 @@ public class PoseRunner : ModelRunner
     {
         tracker.Reset();
         if (face != null) face.ResetTracking();
+        if (wholeBody != null) wholeBody.ResetTracking();
         FieldFrameId = -1;
+    }
+
+    /// <summary>Registers the optional whole-body stage that measures the hand and foot ends of the tracked persons</summary>
+    public void AttachWholeBody(WholeBodyRunner runner)
+    {
+        wholeBody = runner;
+        if (runner != null) runner.AttachPose(this);
+    }
+
+    /// <summary>The whole-body stage on this object; created if the RTMW ONNX is in Resources (<see cref="WholeBodyRunner.DefaultModelPath"/>)</summary>
+    public WholeBodyRunner EnsureWholeBody()
+    {
+        var runner = gameObject.GetComponent<WholeBodyRunner>();
+        if (runner == null && Resources.Load<ModelAsset>(WholeBodyRunner.DefaultModelPath) != null) runner = gameObject.AddComponent<WholeBodyRunner>();
+        return runner;
     }
 
     /// <summary>Registers the optional face stage that adds the face-gradient DR of the tracked persons to the field</summary>
@@ -313,7 +352,8 @@ public class PoseRunner : ModelRunner
         FieldBuffer.SetData(new Vector4[pixels]);
         bonesBuffer = new ComputeBuffer(MaxPersonsLimit * Skeleton.BoneCount * BoneStride, sizeof(float) * 4);
         slotParamsBuffer = new ComputeBuffer(MaxPersonsLimit, sizeof(float) * 4);
-        boneValuesBuffer = new ComputeBuffer(Skeleton.BoneCount, sizeof(float) * 4);
+        boneValuesBuffer = new ComputeBuffer(MaxPersonsLimit * Skeleton.BoneCount, sizeof(float) * 4);
+        slotBoneValues = new Vector4[MaxPersonsLimit * Skeleton.BoneCount];
         int objects = Mathf.Max(1, MaxObjects);
         objectSlotBuffer = new ComputeBuffer(objects, sizeof(int));
         primitives = new float[Skeleton.BoneCount * Skeleton.PrimitiveStride];
@@ -430,6 +470,7 @@ public class PoseRunner : ModelRunner
             tracker.MarkAllMissed();
             LastDetections = 0;
         }
+        if (wholeBody != null && wholeBody.IsActiveStage) wholeBody.Apply(tracker.Tracks, content, segmentation.OutputFrameId);
 
         int count = Mathf.Min(segmentation.NumObjDetected, objectSlots.Length);
         Array.Fill(objectSlots, -1);
@@ -444,9 +485,16 @@ public class PoseRunner : ModelRunner
                 int t = objectToTrack[i];
                 if (t < 0) continue;
                 var track = tracker.Tracks[t];
-                PackPerson(slot, track);
+                float[] channels = boneChannels;
+                bool own = PersonDr != null && PersonDr.TryGetPersonDr(track, content, segmentation.OutputFrameId, personChannels, personFades);
+                if (own) channels = personChannels;
+                PackPerson(track.Keypoints, KeypointConfidenceLow, KeypointConfidenceHigh, channels, slot, boneData, primitives, startValues, endValues,
+                    track.LimbEnds);
+                for (int b = 0; b < Skeleton.BoneCount; b++)
+                    slotBoneValues[slot * Skeleton.BoneCount + b] = new Vector4(channels[b * 3], channels[b * 3 + 1], channels[b * 3 + 2],
+                        Mathf.Clamp(own ? personFades[b] : Fade, Skeleton.MinFade, Skeleton.MaxFade));
                 float height = Mathf.Max(1f, track.Y2 - track.Y1);
-                slotParams[slot] = new Vector4(Mathf.Max(1f, BoundarySoftness * height), track.Presence, Fade, 0f);
+                slotParams[slot] = new Vector4(Mathf.Max(1f, BoundarySoftness * height), track.Presence, 0f, 0f);
                 slotTracks[slot] = track;
                 objectSlots[i] = slot++;
             }
@@ -456,7 +504,7 @@ public class PoseRunner : ModelRunner
         bonesBuffer.SetData(boneData);
         slotParamsBuffer.SetData(slotParams);
         objectSlotBuffer.SetData(objectSlots);
-        boneValuesBuffer.SetData(boneVectors);
+        boneValuesBuffer.SetData(slotBoneValues);
 
         shader.SetInt("NumObjects", count);
         shader.SetBuffer(fieldKernel, "Segmentation", segmentation.OutputBuffer);
@@ -472,11 +520,6 @@ public class PoseRunner : ModelRunner
         FieldFrameId = segmentation.OutputFrameId;
     }
 
-    private void PackPerson(int slot, PoseTrack track)
-    {
-        PackPerson(track.Keypoints, KeypointConfidenceLow, KeypointConfidenceHigh, boneChannels, slot, boneData, primitives, startValues, endValues);
-    }
-
     /// <summary>
     /// Bone shapes, axes, confidences and joint values of one person in the layout of BoneDrField.compute (BoneStride float4 per bone).
     /// </summary>
@@ -485,10 +528,11 @@ public class PoseRunner : ModelRunner
     /// <param name="primitives">Scratch, BoneCount x Skeleton.PrimitiveStride</param>
     /// <param name="startValues">Scratch, BoneCount x Skeleton.Channels</param>
     /// <param name="endValues">Scratch, BoneCount x Skeleton.Channels</param>
+    /// <param name="limbEnds">Measured hand and foot ends (<see cref="PoseTrack.LimbEnds"/>), null: they follow the forearms and shins</param>
     public static void PackPerson(float[] keypoints, float confidenceLow, float confidenceHigh, float[] boneChannels, int slot,
-        Vector4[] boneData, float[] primitives, float[] startValues, float[] endValues)
+        Vector4[] boneData, float[] primitives, float[] startValues, float[] endValues, float[] limbEnds = null)
     {
-        Skeleton.BuildPrimitives(keypoints, 0, confidenceLow, confidenceHigh, primitives, 0);
+        Skeleton.BuildPrimitives(keypoints, 0, confidenceLow, confidenceHigh, primitives, 0, limbEnds);
         Skeleton.JointValues(primitives, 0, boneChannels, startValues, endValues);
         for (int b = 0; b < Skeleton.BoneCount; b++)
         {

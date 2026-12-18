@@ -1,0 +1,51 @@
+#pragma kernel CropPersons
+
+// Person crops for the whole-body model of the hand and foot bones (see WholeBodyRunner.cs): the box centre, 1.25 x the box at aspect
+// 3:4 (MMPose TopDownGetBboxCenterScale + TopDownAffine without rotation), RGB 0-255 normalized with the ImageNet mean and std, NCHW.
+// Pixels outside of the frame are 0 before normalization, as in cv2.warpAffine.
+
+#define CROP_WIDTH 192
+#define CROP_HEIGHT 256
+
+Texture2D<float4> Frame;
+SamplerState sampler_linear_clamp;
+uint FrameWidth;
+uint FrameHeight;
+int InputIsLinear;                       // 1 if sampling the frame returns linear light (Linear color space project)
+StructuredBuffer<float4> Crops;          // per person: centre x, y (pixel index coordinates, y down), crop width (pixels), 0
+RWStructuredBuffer<float> InputTensor;   // N x 3 x 256 x 192
+
+static const float3 Mean = float3(123.675, 116.28, 103.53);
+static const float3 Std = float3(58.395, 57.12, 57.375);
+
+float3 LinearToSRGB(float3 color)
+{
+    color = saturate(color);
+    return lerp(12.92 * color, 1.055 * pow(color, 1.0 / 2.4) - 0.055, step(0.0031308, color));
+}
+
+[numthreads(8, 8, 1)]
+void CropPersons(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CROP_WIDTH || id.y >= CROP_HEIGHT)
+        return;
+    float4 crop = Crops[id.z];
+    float s = crop.z / CROP_WIDTH;
+    // Pixel index coordinates as in cv2.warpAffine: crop pixel (W/2, H/2) samples the box centre
+    float2 pixel = crop.xy + (float2(id.xy) - 0.5 * float2(CROP_WIDTH, CROP_HEIGHT)) * s;
+    float2 uv = (pixel + 0.5) / float2(FrameWidth, FrameHeight);
+
+    float3 rgb = float3(0, 0, 0);
+    if (all(uv >= 0.0) && all(uv <= 1.0))
+    {
+        rgb = Frame.SampleLevel(sampler_linear_clamp, float2(uv.x, 1.0 - uv.y), 0).rgb; // frames are stored bottom-up
+        if (InputIsLinear != 0)
+            rgb = LinearToSRGB(rgb); // the model was trained on ordinary sRGB images
+    }
+    rgb = (rgb * 255.0 - Mean) / Std;
+    uint plane = CROP_WIDTH * CROP_HEIGHT;
+    uint index = id.z * 3 * plane + id.y * CROP_WIDTH + id.x;
+    InputTensor[index] = rgb.r;
+    InputTensor[index + plane] = rgb.g;
+    InputTensor[index + 2 * plane] = rgb.b;
+}

@@ -73,6 +73,9 @@ public class Pipeline : MonoBehaviour
     public PartParsingRunner ActivePartParsingModel => partParsingModel;
     public PoseRunner ActivePoseModel => poseModel;
     public FaceRunner ActiveFaceModel => faceModel;
+    /// <summary>Optional whole-body stage (RTMW hands and feet) of the bone DR, created on the pose object when its ONNX is in Resources</summary>
+    public WholeBodyRunner ActiveWholeBodyModel => wholeBodyModel;
+    private WholeBodyRunner wholeBodyModel;
     public InpaintingRunner ActiveInpaintingModel => inpaintingModel;
     public CameraInput ActiveSourceInput => sourceInput != null ? sourceInput : CameraInput.Instance;
     public SecondaryViewpoint[] SecondaryViewpoints => secondaryViewpoints;
@@ -179,6 +182,18 @@ public class Pipeline : MonoBehaviour
                 poseModel = null;
             }
             else segmentationModel.AttachPose(poseModel);
+        }
+        // The whole-body model is optional and builds on the pose model: without it the hand and foot bones extend the forearms and shins
+        if (poseModel != null)
+        {
+            wholeBodyModel = poseModel.EnsureWholeBody();
+            if (wholeBodyModel != null && !wholeBodyModel.IsPrepared)
+            {
+                if (wholeBodyModel.ModelAsset != null)
+                    Debug.LogWarning("Whole body could not start, check the RTMW ONNX and the Console. Hand and foot bones follow the forearms and shins.", wholeBodyModel);
+                wholeBodyModel = null;
+            }
+            poseModel.AttachWholeBody(wholeBodyModel);
         }
         // The face model is optional and builds on the pose model: faces belong to tracked persons and share the bone field
         if (faceModel != null)
@@ -301,6 +316,7 @@ public class Pipeline : MonoBehaviour
             bool partsActive = partParsingModel != null && partParsingModel.enabled && partParsingModel.IsEnabled && partParsingModel.IsPrepared;
             bool posesActive = poseModel != null && poseModel.enabled && poseModel.IsEnabled && poseModel.IsPrepared;
             bool facesActive = posesActive && faceModel != null && faceModel.IsActiveStage;
+            bool wholeBodyActive = posesActive && wholeBodyModel != null && wholeBodyModel.IsActiveStage;
             // Body parts crop persons by their bounding boxes, which are part of the compact CPU metadata.
             // Poses are assigned to persons by their bounding boxes as well.
             segmentationModel.RequireCpuMetadataReadback = needCpuMetadata || partsActive || posesActive;
@@ -310,6 +326,7 @@ public class Pipeline : MonoBehaviour
             depthModel.SetInputFrame(frameId, capturedAt);
             if (posesActive) poseModel.SetInputFrame(frameId, capturedAt);
             if (facesActive) faceModel.SetInputFrame(frameId, capturedAt);
+            if (wholeBodyActive) wholeBodyModel.SetInputFrame(frameId, capturedAt);
             bool skipIdleDepth = AutoSkipDepthWhenIdle && !needCpuMetadata && !HasAnyActiveGpuOrInpaintingEffect();
             bool useDepth = depthModel.IsEnabled && depthModel.IsPrepared && !skipIdleDepth;
             depthModel.ActiveThisFrame = useDepth;
@@ -323,17 +340,19 @@ public class Pipeline : MonoBehaviour
                 if (useDepth) yield return RunDepth(processingFrame);
                 if (posesActive) yield return poseModel.RunModel(processingFrame);
                 if (facesActive) yield return faceModel.RunModel(processingFrame);
+                if (wholeBodyActive) yield return wholeBodyModel.RunModel(processingFrame);
             }
             else
             {
                 // The pose and face models read the same snapshot and are independent of segmentation and depth. The faces are
-                // cropped from the persons tracked up to the last frame, so they do not wait for this frame's poses.
-                bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive, faceDone = !facesActive;
+                // cropped from the persons tracked up to the last frame, so they do not wait for this frame's poses. The whole-body crops as well.
+                bool segmentationDone = false, depthDone = !useDepth, poseDone = !posesActive, faceDone = !facesActive, wholeBodyDone = !wholeBodyActive;
                 StartCoroutine(Complete(RunSegmentation(processingFrame), () => segmentationDone = true));
                 if (useDepth) StartCoroutine(Complete(RunDepth(processingFrame), () => depthDone = true));
                 if (posesActive) StartCoroutine(Complete(poseModel.RunModel(processingFrame), () => poseDone = true));
                 if (facesActive) StartCoroutine(Complete(faceModel.RunModel(processingFrame), () => faceDone = true));
-                while (!segmentationDone || !depthDone || !poseDone || !faceDone) yield return null;
+                if (wholeBodyActive) StartCoroutine(Complete(wholeBodyModel.RunModel(processingFrame), () => wholeBodyDone = true));
+                while (!segmentationDone || !depthDone || !poseDone || !faceDone || !wholeBodyDone) yield return null;
             }
 
             // No next segmentation starts while downstream models read its buffers.

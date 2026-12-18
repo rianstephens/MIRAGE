@@ -25,6 +25,11 @@ using UnityEngine.XR;
 /// origin), turned toward the viewer, when it is switched on or moved (<see cref="Place"/>). It is a child of the tracking space and
 /// stays there while the viewer walks around it. Rendering uses aras-p/UnityGaussianSplatting (MIT), which needs Direct3D 12 or Vulkan;
 /// its scene render entry point is internal, so it is called by reflection (checked by MIRAGE > Validate > Splat person checks).
+///
+/// Pair mode (<see cref="SetPair"/>, the preference study <see cref="PreferenceStudy"/>) shows two copies of the person side by side,
+/// <see cref="PairSpacingMeters"/> apart and <see cref="PairDistanceMeters"/> in front of the viewer. For every rendered camera frame it
+/// keeps the horizontal image position of each copy (<see cref="TryGetCopyPositions"/>), so that each detected person can be matched
+/// to its copy. <see cref="Suppressed"/> hides the person without moving it (blank between trials).
 /// </summary>
 public class SplatPerson : MonoBehaviour
 {
@@ -56,6 +61,10 @@ public class SplatPerson : MonoBehaviour
     public bool DefaultVisible;
     [Tooltip("Frames whose splat coverage is kept for the DR patch mask; the pipeline publishes a frame some frames after it was taken")]
     public int CoverageHistory = 16;
+    [Tooltip("Pair mode: distance between the centres of the two copies (m)")]
+    public float PairSpacingMeters = 1.2f;
+    [Tooltip("Pair mode: horizontal distance from the viewer to the pair (m); far enough to see both persons from head to feet")]
+    public float PairDistanceMeters = 2.5f;
 
     /// <summary>Optional per-file settings, '&lt;file&gt;.mirage.json' next to the splat file</summary>
     [Serializable]
@@ -75,12 +84,38 @@ public class SplatPerson : MonoBehaviour
     /// <summary>The splat file in use, or empty</summary>
     public string FilePath { get; private set; } = "";
     /// <summary>True when the splat is visible, placed and loaded, and the graphics API can render it</summary>
-    public bool ReadyToRender => Visible && Placed && loaded && renderSystem != null;
+    public bool ReadyToRender => Visible && Placed && loaded && renderSystem != null && !Suppressed && (!PairMode || pairLoaded);
+    /// <summary>Two copies side by side (<see cref="SetPair"/>)</summary>
+    public bool PairMode { get; private set; }
+    /// <summary>While true the person is not rendered and has no depth; its placement is kept</summary>
+    public bool Suppressed { get; set; }
+    /// <summary>The file is loaded (in pair mode both copies)</summary>
+    public bool Loaded => loaded && (!PairMode || pairLoaded);
+    /// <summary>Copies shown: 2 in pair mode, else 1</summary>
+    public int Copies => PairMode ? 2 : 1;
+    /// <summary>While true, pulling the trigger of a controller that points at the floor puts the person (the pair) there
+    /// (<see cref="PlaceOnFloor"/>); the person keeps that spot until <see cref="ClearFloorPlacement"/></summary>
+    public bool PlacingOnFloor { get; set; }
+    /// <summary>True when the person stands on a floor point chosen with <see cref="PlaceOnFloor"/> instead of in front of the viewer</summary>
+    public bool FloorPlaced => floorPoint.HasValue;
+    [Tooltip("Farthest floor point (m, horizontal from the controller) that the placement ray accepts")]
+    public float MaxPlacementMeters = 8f;
 
-    private GaussianSplatRenderer splat;
+    private Vector3? floorPoint; // chosen floor point in tracking-space coordinates (y = 0)
+    private readonly bool[] triggerWasDown = new bool[2];
+
+    private GaussianSplatRenderer splat, pairSplat;
     private Transform pose;     // placement on the floor, child of the tracking space
     private Transform model;    // import transform of the file
-    private bool loaded, warnedOrigin;
+    private Transform pairRoot, pairModel; // pair mode: the second copy (pose -> pairRoot -> pairModel), the first is moved by model's parent
+    private Transform firstRoot;
+    private bool loaded, pairLoaded, warnedOrigin;
+    private float[] pairSurfacePoints; // both copies' centres in the coordinates of 'pose' (pair mode)
+    // Horizontal image position (0 left .. 1 right) of each copy's centre, summed over the views rendered since the last StoreCoverage
+    private readonly float[] viewU = new float[2];
+    private int viewCount;
+    private readonly Dictionary<long, Vector2> copyPositions = new Dictionary<long, Vector2>();
+    private Vector2 latestCopyPositions = new Vector2(float.NaN, float.NaN);
     private Camera renderCamera;
     private CommandBuffer commands;
     private static object renderSystem;
@@ -121,10 +156,11 @@ public class SplatPerson : MonoBehaviour
         coveragePool.Clear();
         if (pose != null) Discard(pose.gameObject);
         if (renderCamera != null) Discard(renderCamera.gameObject);
-        pose = model = null;
-        splat = null;
-        surfacePoints = null;
-        loaded = Placed = false;
+        pose = model = pairRoot = pairModel = firstRoot = null;
+        splat = pairSplat = null;
+        surfacePoints = pairSurfacePoints = null;
+        loaded = pairLoaded = Placed = PairMode = false;
+        copyPositions.Clear();
     }
 
     /// <summary>Shows or hides the person; showing places it in front of the viewer. The choice is remembered.</summary>
@@ -153,7 +189,10 @@ public class SplatPerson : MonoBehaviour
         EnsureSplat();
     }
 
-    /// <summary>Puts the person on the floor <see cref="DistanceMeters"/> in front of the viewer, facing the viewer</summary>
+    /// <summary>
+    /// Puts the person on the floor facing the viewer: at the floor point chosen with <see cref="PlaceOnFloor"/>, else
+    /// <see cref="DistanceMeters"/> (pair: <see cref="PairDistanceMeters"/>) in front of the viewer
+    /// </summary>
     public void Place()
     {
         var head = Camera.main;
@@ -161,8 +200,16 @@ public class SplatPerson : MonoBehaviour
         var space = head.transform.parent;
         if (space != null && pose.parent != space) pose.SetParent(space, false);
         var forward = head.transform.forward;
-        SplatPlacement.InFront(head.transform.position.x, head.transform.position.z, forward.x, forward.z, DistanceMeters,
-                               out float x, out float z, out float yaw);
+        float x, z, yaw;
+        if (floorPoint.HasValue)
+        {
+            var world = space != null ? space.TransformPoint(floorPoint.Value) : floorPoint.Value;
+            x = world.x;
+            z = world.z;
+            yaw = SplatPlacement.FacingYaw(x, z, head.transform.position.x, head.transform.position.z);
+        }
+        else SplatPlacement.InFront(head.transform.position.x, head.transform.position.z, forward.x, forward.z,
+                                    PairMode ? PairDistanceMeters : DistanceMeters, out x, out z, out yaw);
         // Floor-level tracking origin: the floor is the tracking space's y = 0
         float floor = space != null ? space.position.y : 0f;
         pose.SetPositionAndRotation(new Vector3(x, floor, z), Quaternion.Euler(0f, yaw, 0f));
@@ -170,8 +217,49 @@ public class SplatPerson : MonoBehaviour
         CheckTrackingOrigin();
     }
 
+    /// <summary>
+    /// Puts the person (the pair's centre) where <paramref name="ray"/> (world space) meets the floor, facing the viewer, and keeps that
+    /// spot. False if the ray does not meet the floor within <see cref="MaxPlacementMeters"/>.
+    /// </summary>
+    public bool PlaceOnFloor(Ray ray)
+    {
+        var head = Camera.main;
+        var space = head != null ? head.transform.parent : null;
+        float floor = space != null ? space.position.y : 0f;
+        if (!SplatPlacement.FloorHit(ray.origin.x, ray.origin.y, ray.origin.z, ray.direction.x, ray.direction.y, ray.direction.z, floor,
+                                     MaxPlacementMeters, out float x, out float z)) return false;
+        var world = new Vector3(x, floor, z);
+        var local = space != null ? space.InverseTransformPoint(world) : world;
+        floorPoint = new Vector3(local.x, 0f, local.z);
+        Placed = false;
+        if (loaded) Place();
+        Debug.Log($"[MIRAGE SPLAT] Placed on the floor at ({local.x:0.00}, {local.z:0.00}) m in the tracking space", this);
+        return true;
+    }
+
+    /// <summary>Back to the placement in front of the viewer</summary>
+    public void ClearFloorPlacement()
+    {
+        floorPoint = null;
+        Placed = false;
+    }
+
+    /// <summary>Placement mode: a trigger press (left or right controller) on the floor moves the person there</summary>
+    private void UpdateFloorPlacement()
+    {
+        var hands = new[] { XRNode.LeftHand, XRNode.RightHand };
+        for (int i = 0; i < hands.Length; i++)
+        {
+            bool down = XRControllerInput.Trigger(hands[i]);
+            bool pressed = down && !triggerWasDown[i];
+            triggerWasDown[i] = down;
+            if (pressed && PlacingOnFloor && XRControllerInput.TryGetRay(hands[i], out var ray)) PlaceOnFloor(ray);
+        }
+    }
+
     private void Update()
     {
+        UpdateFloorPlacement();
         if (!Visible || splat == null) return;
         if (splat.isLoading) { Status = "Loading " + Path.GetFileName(FilePath); return; }
         if (!string.IsNullOrEmpty(splat.loadError)) { Status = "Cannot load " + Path.GetFileName(FilePath) + ": " + splat.loadError; return; }
@@ -182,10 +270,22 @@ public class SplatPerson : MonoBehaviour
             LoadSurface();
             Debug.Log($"[MIRAGE SPLAT] {Path.GetFileName(FilePath)}: {splat.splatCount:N0} splats, {HeightMeters:0.00} m tall", this);
         }
+        if (PairMode && pairSplat != null && !pairLoaded)
+        {
+            if (!string.IsNullOrEmpty(pairSplat.loadError)) { Status = "Cannot load the second copy: " + pairSplat.loadError; return; }
+            if (pairSplat.isLoading || pairSplat.splatCount == 0 || !loaded) { Status = "Loading the second copy"; return; }
+            pairModel.localPosition = model.localPosition;
+            pairLoaded = true;
+        }
         if (loaded && !Placed && Camera.main != null) Place();
         if (loaded && Placed)
-            Status = $"On: {splat.splatCount:N0} splats, {HeightMeters:0.00} m tall, {DistanceMeters:0.0} m in front";
+            Status = PairMode
+                ? $"Pair: {splat.splatCount:N0} splats each, {PairSpacingMeters:0.0} m apart, " + Where(PairDistanceMeters)
+                : $"On: {splat.splatCount:N0} splats, {HeightMeters:0.00} m tall, " + Where(DistanceMeters);
+        if (PlacingOnFloor) Status = "Placing: point a controller at the floor and pull the trigger. " + Status;
     }
+
+    private string Where(float distance) => floorPoint.HasValue ? "on the chosen floor point" : $"{distance:0.0} m in front";
 
     /// <summary>
     /// Renders the person as seen by a camera at <paramref name="cameraPose"/> (world space, z forward) with the off-axis frustum
@@ -202,6 +302,15 @@ public class SplatPerson : MonoBehaviour
             renderCamera.enabled = false;
         }
         renderCamera.transform.SetPositionAndRotation(cameraPose.position, cameraPose.rotation);
+        for (int copy = 0; copy < Copies; copy++)
+        {
+            var root = CopyRoot(copy);
+            var centre = Quaternion.Inverse(cameraPose.rotation) * (root.position + root.up * (0.5f * HeightMeters) - cameraPose.position);
+            // NaN (behind the camera) makes the frame's positions unusable (TryGetCopyPositions false)
+            viewU[copy] += SplatPlacement.Project(centre.x, centre.y, centre.z, tangents.x, tangents.y, tangents.z, tangents.w, out float u, out _)
+                ? u : float.NaN;
+        }
+        viewCount++;
         gatherArguments[0] = renderCamera;
         if (!(bool)gather.Invoke(renderSystem, gatherArguments)) return false;
 
@@ -230,12 +339,13 @@ public class SplatPerson : MonoBehaviour
     /// </summary>
     public bool SurfaceDistances(Pose cameraPose, Vector4 tangents, int columns, int rows, float[] distances)
     {
-        if (!ReadyToRender || surfacePoints == null || distances == null || distances.Length < (columns + 1) * (rows + 1)) return false;
+        var points = PairMode ? pairSurfacePoints : surfacePoints;
+        if (!ReadyToRender || points == null || distances == null || distances.Length < (columns + 1) * (rows + 1)) return false;
         var m = Matrix4x4.TRS(cameraPose.position, cameraPose.rotation, Vector3.one).inverse * pose.localToWorldMatrix;
         for (int row = 0; row < 3; row++)
         for (int column = 0; column < 4; column++)
             toCamera[row * 4 + column] = m[row, column];
-        SplatPlacement.GridDistances(surfacePoints, toCamera, tangents.x, tangents.y, tangents.z, tangents.w, columns, rows, Near, distances);
+        SplatPlacement.GridDistances(points, toCamera, tangents.x, tangents.y, tangents.z, tangents.w, columns, rows, Near, distances);
         return true;
     }
 
@@ -243,9 +353,81 @@ public class SplatPerson : MonoBehaviour
     public float RayDistance(Vector3 origin, Vector3 direction)
     {
         if (!ReadyToRender) return float.PositiveInfinity;
-        var feet = pose.position;
         var d = direction.normalized;
-        return SplatPlacement.CylinderDistance(origin.x, origin.y, origin.z, d.x, d.y, d.z, feet.x, feet.y, feet.z, RadiusMeters, HeightMeters);
+        float nearest = float.PositiveInfinity;
+        for (int copy = 0; copy < Copies; copy++)
+        {
+            var feet = CopyRoot(copy).position;
+            nearest = Mathf.Min(nearest, SplatPlacement.CylinderDistance(origin.x, origin.y, origin.z, d.x, d.y, d.z, feet.x, feet.y, feet.z,
+                                                                         RadiusMeters, HeightMeters));
+        }
+        return nearest;
+    }
+
+    /// <summary>
+    /// Pair mode: two copies <see cref="PairSpacingMeters"/> apart, placed <see cref="PairDistanceMeters"/> in front of the viewer (the
+    /// second copy loads the same file). Off: one copy at <see cref="DistanceMeters"/>. Either way the person is placed again.
+    /// </summary>
+    public void SetPair(bool pair)
+    {
+        PairMode = pair;
+        copyPositions.Clear();
+        latestCopyPositions = new Vector2(float.NaN, float.NaN);
+        if (pose == null) return;
+        if (pair && pairRoot == null)
+        {
+            pairRoot = new GameObject("Copy 2").transform;
+            pairRoot.SetParent(pose, false);
+            pairModel = new GameObject("Splat (import transform)").transform;
+            pairModel.SetParent(pairRoot, false);
+            pairModel.localScale = model.localScale;
+            pairModel.localRotation = model.localRotation;
+            pairSplat = pairModel.gameObject.AddComponent<GaussianSplatRenderer>();
+            pairSplat.m_SourcePath = splat.m_SourcePath;
+            pairLoaded = false;
+        }
+        if (pairRoot != null) pairRoot.gameObject.SetActive(pair);
+        // Copy 0 to the viewer's left: the pose's +z faces the viewer, so its +x points to the viewer's left
+        float half = pair ? 0.5f * PairSpacingMeters : 0f;
+        firstRoot.localPosition = new Vector3(half, 0f, 0f);
+        if (pairRoot != null) pairRoot.localPosition = new Vector3(-half, 0f, 0f);
+        BuildPairSurface();
+        if (loaded) Place();
+    }
+
+    /// <summary>
+    /// Horizontal image position (0 left edge .. 1 right edge of the camera image, the frame's x within each eye) of the centre of copy 0
+    /// (x) and copy 1 (y, NaN without pair mode) in camera frame <paramref name="frameId"/>, averaged over the cameras rendered for it.
+    /// Falls back to the latest frame when <paramref name="frameId"/> is not kept. False when nothing was rendered yet.
+    /// </summary>
+    public bool TryGetCopyPositions(long frameId, out Vector2 positions)
+    {
+        if (!copyPositions.TryGetValue(frameId, out positions)) positions = latestCopyPositions;
+        return !float.IsNaN(positions.x);
+    }
+
+    private Transform CopyRoot(int copy) => copy == 0 ? firstRoot : pairRoot;
+
+    /// <summary>Pair mode: the splat centres of both copies in the coordinates of 'pose', every second centre of each copy</summary>
+    private void BuildPairSurface()
+    {
+        pairSurfacePoints = null;
+        if (!PairMode || surfacePoints == null || firstRoot == null || pairRoot == null) return;
+        int count = surfacePoints.Length / 3;
+        int kept = (count + 1) / 2;
+        var points = new float[2 * kept * 3];
+        int o = 0;
+        foreach (var root in new[] { firstRoot, pairRoot })
+        {
+            var offset = root.localPosition;
+            for (int i = 0; i < count; i += 2)
+            {
+                points[o++] = surfacePoints[i * 3] + offset.x;
+                points[o++] = surfacePoints[i * 3 + 1] + offset.y;
+                points[o++] = surfacePoints[i * 3 + 2] + offset.z;
+            }
+        }
+        pairSurfacePoints = points;
     }
 
     /// <summary>Keeps a copy of the splat coverage of the camera frame <paramref name="frameId"/> for the DR patch mask</summary>
@@ -257,7 +439,15 @@ public class SplatPerson : MonoBehaviour
             long oldest = coverageOrder.Dequeue();
             if (coverage.TryGetValue(oldest, out var old)) coveragePool.Push(old);
             coverage.Remove(oldest);
+            copyPositions.Remove(oldest);
         }
+        if (viewCount > 0)
+        {
+            latestCopyPositions = new Vector2(viewU[0] / viewCount, PairMode ? viewU[1] / viewCount : float.NaN);
+            copyPositions[frameId] = latestCopyPositions;
+        }
+        viewU[0] = viewU[1] = 0f;
+        viewCount = 0;
         var copy = coveragePool.Count > 0 ? coveragePool.Pop() : null;
         if (copy != null && (copy.width != source.width || copy.height != source.height || copy.format != source.format))
         {
@@ -300,13 +490,16 @@ public class SplatPerson : MonoBehaviour
             catch (Exception exception) { Debug.LogWarning("[MIRAGE SPLAT] Ignoring " + settingsPath + ": " + exception.Message, this); }
         }
         pose = new GameObject("MIRAGE splat person").transform;
+        firstRoot = new GameObject("Copy 1").transform;
+        firstRoot.SetParent(pose, false);
         model = new GameObject("Splat (import transform)").transform;
-        model.SetParent(pose, false);
+        model.SetParent(firstRoot, false);
         model.localScale = settings.importScale;
         model.localRotation = Quaternion.Euler(0f, settings.frontYawDegrees, 0f);
         splat = model.gameObject.AddComponent<GaussianSplatRenderer>();
         splat.m_SourcePath = LoadablePath(FilePath, settings); // loads in the renderer's Update
         Status = "Loading " + Path.GetFileName(FilePath);
+        if (PairMode) SetPair(true);
     }
 
     /// <summary>
@@ -360,7 +553,8 @@ public class SplatPerson : MonoBehaviour
         RadiusMeters = 0.5f * Mathf.Max(max.x - min.x, max.z - min.z);
     }
 
-    /// <summary>Reads the splat centres of the loaded .ply into the coordinates of <see cref="pose"/> (after <see cref="FitModel"/>)</summary>
+    /// <summary>Reads the splat centres of the loaded .ply into the coordinates of the first copy (<see cref="pose"/> without the pair
+    /// offset; after <see cref="FitModel"/>)</summary>
     private void LoadSurface()
     {
         surfacePoints = null;
@@ -388,6 +582,7 @@ public class SplatPerson : MonoBehaviour
                 points[i + 2] = p.z;
             }
             surfacePoints = points;
+            BuildPairSurface();
         }
         catch (Exception exception)
         {

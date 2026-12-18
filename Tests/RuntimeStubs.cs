@@ -433,9 +433,9 @@ namespace Unity.InferenceEngine
         public static FunctionalTensor Type(this FunctionalTensor a,DataType t)=>a;
         public static FunctionalTensor Interpolate(FunctionalTensor a,int[] dims,string mode) => a;
         public static FunctionalTensor Transpose(FunctionalTensor a,int b,int c) => a;
-        public static FunctionalTensor ReduceMax(FunctionalTensor a,int b) => a;
+        public static FunctionalTensor ReduceMax(FunctionalTensor a,int b,bool keepdim=false) => a;
+        public static FunctionalTensor ArgMax(FunctionalTensor a,int b=0,bool keepdim=false) => a;
         public static FunctionalTensor Sigmoid(FunctionalTensor a) => a;
-        public static FunctionalTensor ArgMax(FunctionalTensor a,int b) => a;
         public static FunctionalTensor MatMul(FunctionalTensor a,FunctionalTensor b) => a;
         public static FunctionalTensor NMS(FunctionalTensor a,FunctionalTensor b,float c,float d) => a;
         public static FunctionalTensor Unsqueeze(FunctionalTensor a,int b) => a;
